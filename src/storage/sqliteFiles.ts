@@ -25,6 +25,11 @@ const MAX_BLOB_BYTES = 8 * 1024 * 1024;
 
 const BUSY_TIMEOUT_MS = 5000;
 
+// Deleting a row reads its whole overflow chain, and the vacuum moves pages, both synchronously. Doing either for a
+// large report in one go stalls every request, so both run in steps with an event-loop turn in between.
+const DELETE_BYTES_PER_STEP = 8 * 1024 * 1024;
+const VACUUM_PAGES_PER_STEP = 1024;
+
 // Remembers where the database is, so it is still found after REPORT_FILES_STORE and REPORT_FILES_DATABASE_PATH
 // are both removed.
 const DATABASE_PATH_MARKER = ".report-files-database";
@@ -169,12 +174,10 @@ export class SqliteFilesStore implements StaticFileStore {
 
   async delete(reportId: string): Promise<void> {
     this.cancelWrites(reportId, "file");
-    this.db.prepare("DELETE FROM report_files WHERE report_id = ?").run(reportId);
-
-    const reclaimed = this.reclaimSpaceSoon();
-
-    await this.fallback.delete(reportId);
-    await reclaimed;
+    await Promise.all([
+      this.fallback.delete(reportId),
+      this.deleteFileRows(reportId).then(() => this.reclaimSpaceSoon()),
+    ]);
   }
 
   async putHistory(reportId: string, data: StaticFileData): Promise<void> {
@@ -213,11 +216,7 @@ export class SqliteFilesStore implements StaticFileStore {
   async deleteHistory(reportId: string): Promise<void> {
     this.cancelWrites(reportId, "history");
     this.db.prepare("DELETE FROM report_history WHERE report_id = ?").run(reportId);
-
-    const reclaimed = this.reclaimSpaceSoon();
-
-    await this.fallback.deleteHistory(reportId);
-    await reclaimed;
+    await Promise.all([this.fallback.deleteHistory(reportId), this.reclaimSpaceSoon()]);
   }
 
   async putAsset(relativePath: string, data: StaticFileData, options?: StaticFileWriteOptions): Promise<void> {
@@ -272,35 +271,75 @@ export class SqliteFilesStore implements StaticFileStore {
     }
   }
 
-  // Callers delete a report's files and its history point together, so deletes in the same tick share one reclaim.
-  private reclaimSpaceSoon(): Promise<void> {
-    this.pendingReclaim ??= new Promise((resolve, reject) => {
-      setImmediate(() => {
-        this.pendingReclaim = null;
+  private async deleteFileRows(reportId: string): Promise<void> {
+    const select = this.db.prepare("SELECT rowid AS id, size FROM report_files WHERE report_id = ? LIMIT 1000");
+    const remove = this.db.prepare("DELETE FROM report_files WHERE rowid IN (SELECT value FROM json_each(?))");
 
-        try {
-          this.reclaimSpace();
-          resolve();
-        } catch (error) {
-          reject(error);
+    for (;;) {
+      const rows = select.all(reportId) as { id: number; size: number }[];
+
+      if (rows.length === 0) {
+        return;
+      }
+
+      const ids: number[] = [];
+      let bytes = 0;
+
+      for (const row of rows) {
+        ids.push(row.id);
+        bytes += row.size;
+
+        if (bytes >= DELETE_BYTES_PER_STEP) {
+          break;
         }
-      });
+      }
+
+      remove.run(JSON.stringify(ids));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+
+  // Deletes that happen while a reclaim is pending or running join it: the vacuum loop picks up their pages, and
+  // the checkpoint runs once for the batch.
+  private reclaimSpaceSoon(): Promise<void> {
+    this.pendingReclaim ??= this.reclaimSpace().finally(() => {
+      this.pendingReclaim = null;
     });
 
     return this.pendingReclaim;
   }
 
   // Returns the pages freed by deleted reports and history points to the filesystem, so the volume shrinks with
-  // retention. The vacuum itself goes through the WAL, which keeps its size across a normal checkpoint, so the
-  // checkpoint truncates it. A TRUNCATE checkpoint waits for other connections' readers (a backup, a sqlite3
-  // shell) through the busy handler, which would block the event loop for the whole busy timeout; without one it
-  // stops short at once and the next delete tries again.
-  private reclaimSpace(): void {
-    this.db.exec("PRAGMA incremental_vacuum");
+  // retention. The vacuum runs in steps with an event-loop turn between them, and then the checkpoint truncates the
+  // WAL, which otherwise keeps its size. Both run without a busy timeout: waiting for another connection (a
+  // backup, a sqlite3 shell) would block the event loop, so they fail at once and the next delete tries again.
+  private async reclaimSpace(): Promise<void> {
+    let freePages = Number.POSITIVE_INFINITY;
+
+    for (;;) {
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const { freelist_count: remaining } = this.db.prepare("PRAGMA freelist_count").get() as {
+        freelist_count: number;
+      };
+
+      // Stops when nothing is left, or when the vacuum frees nothing (a database without auto_vacuum).
+      if (remaining === 0 || remaining >= freePages) {
+        break;
+      }
+
+      freePages = remaining;
+      this.withoutBusyTimeout(() => this.db.exec(`PRAGMA incremental_vacuum(${VACUUM_PAGES_PER_STEP})`));
+    }
+
+    this.withoutBusyTimeout(() => this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)"));
+  }
+
+  private withoutBusyTimeout(run: () => void): void {
     this.db.exec("PRAGMA busy_timeout = 0");
 
     try {
-      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      run();
     } finally {
       this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     }

@@ -187,6 +187,36 @@ describe("SqliteFilesStore", () => {
     expect(fs.statSync(`${databasePath}-wal`).size).toBe(0);
   });
 
+  it("reclaims the space of a large report in steps that let other callbacks run", async () => {
+    const { root, store } = createStores();
+    const databasePath = path.join(root, "report-files.sqlite");
+    let longestGapMs = 0;
+    let last = performance.now();
+    let ticking = true;
+    const tick = () => {
+      const now = performance.now();
+
+      longestGapMs = Math.max(longestGapMs, now - last);
+      last = now;
+
+      if (ticking) {
+        setImmediate(tick);
+      }
+    };
+
+    for (let index = 0; index < 24; index += 1) {
+      await store.put("r1", `attachments/${index}.bin`, randomBytes(4 * 1024 * 1024));
+    }
+
+    last = performance.now();
+    setImmediate(tick);
+    await Promise.all([store.delete("r1"), store.deleteHistory("r1")]);
+    ticking = false;
+
+    expect(fs.statSync(databasePath).size).toBeLessThan(256 * 1024);
+    expect(longestGapMs).toBeLessThan(60);
+  });
+
   it("keeps shared assets in the wrapped store", async () => {
     const { root, store } = createStores();
 
