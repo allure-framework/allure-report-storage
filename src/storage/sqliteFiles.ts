@@ -23,6 +23,8 @@ import type { StaticFileData, StaticFileStore, StaticFileWriteOptions } from "..
 // in memory, so they go to the wrapped store.
 const MAX_BLOB_BYTES = 8 * 1024 * 1024;
 
+const BUSY_TIMEOUT_MS = 5000;
+
 // Compression runs on the libuv thread pool, so other requests are served while a large file is (de)compressed.
 const gzip = promisify(gzipCallback);
 const gunzip = promisify(gunzipCallback);
@@ -52,6 +54,8 @@ const readAll = async (data: StaticFileData): Promise<Uint8Array> => {
 const toArrayBufferView = (data: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(data);
 
 export class SqliteFilesStore implements StaticFileStore {
+  private pendingReclaim: Promise<void> | null = null;
+
   private constructor(
     private readonly db: DatabaseSync,
     private readonly fallback: StaticFileStore,
@@ -70,7 +74,7 @@ export class SqliteFilesStore implements StaticFileStore {
     // auto_vacuum only takes effect on a new database, before the first table exists.
     db.exec("PRAGMA auto_vacuum = INCREMENTAL");
     db.exec("PRAGMA journal_mode = WAL");
-    db.exec("PRAGMA busy_timeout = 5000");
+    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     db.exec(`
       CREATE TABLE IF NOT EXISTS report_files (
         report_id TEXT NOT NULL,
@@ -144,8 +148,11 @@ export class SqliteFilesStore implements StaticFileStore {
 
   async delete(reportId: string): Promise<void> {
     this.db.prepare("DELETE FROM report_files WHERE report_id = ?").run(reportId);
-    this.reclaimSpace();
+
+    const reclaimed = this.reclaimSpaceSoon();
+
     await this.fallback.delete(reportId);
+    await reclaimed;
   }
 
   async putHistory(reportId: string, data: StaticFileData): Promise<void> {
@@ -171,8 +178,11 @@ export class SqliteFilesStore implements StaticFileStore {
 
   async deleteHistory(reportId: string): Promise<void> {
     this.db.prepare("DELETE FROM report_history WHERE report_id = ?").run(reportId);
-    this.reclaimSpace();
+
+    const reclaimed = this.reclaimSpaceSoon();
+
     await this.fallback.deleteHistory(reportId);
+    await reclaimed;
   }
 
   async putAsset(relativePath: string, data: StaticFileData, options?: StaticFileWriteOptions): Promise<void> {
@@ -199,13 +209,38 @@ export class SqliteFilesStore implements StaticFileStore {
     this.db.prepare("DELETE FROM report_files WHERE report_id = ? AND path = ?").run(reportId, relativePath);
   }
 
+  // Callers delete a report's files and its history point together, so deletes in the same tick share one reclaim.
+  private reclaimSpaceSoon(): Promise<void> {
+    this.pendingReclaim ??= new Promise((resolve, reject) => {
+      setImmediate(() => {
+        this.pendingReclaim = null;
+
+        try {
+          this.reclaimSpace();
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
+      });
+    });
+
+    return this.pendingReclaim;
+  }
+
   // Returns the pages freed by deleted reports and history points to the filesystem, so the volume shrinks with
   // retention. The vacuum itself goes through the WAL, which keeps its size across a normal checkpoint, so the
-  // checkpoint truncates it. If a reader still needs the WAL, the checkpoint stops short and the next delete
-  // tries again.
+  // checkpoint truncates it. A TRUNCATE checkpoint waits for other connections' readers (a backup, a sqlite3
+  // shell) through the busy handler, which would block the event loop for the whole busy timeout; without one it
+  // stops short at once and the next delete tries again.
   private reclaimSpace(): void {
     this.db.exec("PRAGMA incremental_vacuum");
-    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    this.db.exec("PRAGMA busy_timeout = 0");
+
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally {
+      this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    }
   }
 }
 

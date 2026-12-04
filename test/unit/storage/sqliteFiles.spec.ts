@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -142,6 +143,31 @@ describe("SqliteFilesStore", () => {
 
     expect(sizeOf(databasePath)).toBeLessThan(256 * 1024);
     expect(sizeOf(`${databasePath}-wal`)).toBe(0);
+  });
+
+  it("does not wait for another connection's reader when reclaiming space", async () => {
+    const { root, store } = createStores();
+    const databasePath = path.join(root, "report-files.sqlite");
+    const reader = new DatabaseSync(databasePath);
+
+    try {
+      await store.put("r1", "attachments/a.bin", randomBytes(1024 * 1024));
+      reader.exec("BEGIN");
+      reader.prepare("SELECT count(*) FROM report_files").get();
+
+      const started = performance.now();
+
+      await Promise.all([store.delete("r1"), store.deleteHistory("r1")]);
+
+      expect(performance.now() - started).toBeLessThan(1000);
+      expect(await store.list("r1")).toEqual([]);
+    } finally {
+      reader.close();
+    }
+
+    await store.delete("r1");
+
+    expect(fs.statSync(`${databasePath}-wal`).size).toBe(0);
   });
 
   it("keeps shared assets in the wrapped store", async () => {
