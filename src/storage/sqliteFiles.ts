@@ -379,13 +379,13 @@ export const withSqliteReportFiles = (
     : undefined;
 
   if (mode === "" || mode === "default") {
-    const databasePath = configuredPath ?? rememberedPath ?? defaultPath;
+    const databasePath = rememberedPath ?? configuredPath ?? defaultPath;
 
     if (fs.existsSync(databasePath)) {
       return SqliteFilesStore.open(databasePath, store, { storeNewFiles: false });
     }
 
-    if (configuredPath !== undefined || rememberedPath !== undefined) {
+    if (rememberedPath !== undefined) {
       throw missingDatabaseError(databasePath, markerPath);
     }
 

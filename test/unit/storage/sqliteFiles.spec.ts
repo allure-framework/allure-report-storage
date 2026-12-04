@@ -309,6 +309,19 @@ describe("withSqliteReportFiles", () => {
     expect(fs.existsSync(path.join(root, "report-files.sqlite"))).toBe(false);
   });
 
+  it("starts without the flag when only REPORT_FILES_DATABASE_PATH is set", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-sqlite-flag-test-"));
+    const fallback = new FsStore(path.join(root, "files"));
+
+    tempDirs.push(root);
+
+    expect(
+      withSqliteReportFiles(fallback, root, (name) =>
+        name === "REPORT_FILES_DATABASE_PATH" ? path.join(root, "report-files.sqlite") : undefined,
+      ),
+    ).toBe(fallback);
+  });
+
   it("keeps the database readable after the flag is turned off again", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-sqlite-flag-test-"));
     const fallback = new FsStore(path.join(root, "files"));
