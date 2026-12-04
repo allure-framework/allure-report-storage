@@ -352,11 +352,19 @@ export class SqliteFilesStore implements StaticFileStore {
   }
 }
 
+const missingDatabaseError = (databasePath: string, markerPath: string): Error =>
+  new Error(
+    `The report files database ${databasePath} is missing. ` +
+      "Restore it: without it, history cleanup deletes the reports whose files it held. " +
+      `If those reports are gone, delete ${markerPath} and unset REPORT_FILES_DATABASE_PATH.`,
+  );
+
 // Wraps the configured store when REPORT_FILES_STORE=sqlite. Without the flag it returns the store unchanged,
 // unless a database from an earlier run with the flag exists: then it wraps the store without taking new files.
 // Returning the plain store would hide the history points kept in the database, and history cleanup deletes the
 // reports behind a missing history point, along with older ones on the same branch. For the same reason it
-// refuses to start when the database an earlier run used has gone missing.
+// refuses to start, with or without the flag, when the database an earlier run used has gone missing or the flag
+// points at a different one.
 export const withSqliteReportFiles = (
   store: StaticFileStore,
   dataDir: string,
@@ -366,11 +374,11 @@ export const withSqliteReportFiles = (
   const configuredPath = env("REPORT_FILES_DATABASE_PATH")?.trim() || undefined;
   const defaultPath = path.join(dataDir, "report-files.sqlite");
   const markerPath = path.join(dataDir, DATABASE_PATH_MARKER);
+  const rememberedPath = fs.existsSync(markerPath)
+    ? fs.readFileSync(markerPath, "utf8").trim() || undefined
+    : undefined;
 
   if (mode === "" || mode === "default") {
-    const rememberedPath = fs.existsSync(markerPath)
-      ? fs.readFileSync(markerPath, "utf8").trim() || undefined
-      : undefined;
     const databasePath = configuredPath ?? rememberedPath ?? defaultPath;
 
     if (fs.existsSync(databasePath)) {
@@ -378,11 +386,7 @@ export const withSqliteReportFiles = (
     }
 
     if (configuredPath !== undefined || rememberedPath !== undefined) {
-      throw new Error(
-        `REPORT_FILES_STORE is off, but the report files database ${databasePath} is missing. ` +
-          "Restore it: without it, history cleanup deletes the reports whose files it held. " +
-          `If those reports are gone, delete ${markerPath} and unset REPORT_FILES_DATABASE_PATH.`,
-      );
+      throw missingDatabaseError(databasePath, markerPath);
     }
 
     return store;
@@ -393,6 +397,18 @@ export const withSqliteReportFiles = (
   }
 
   const databasePath = configuredPath ?? defaultPath;
+
+  if (rememberedPath !== undefined && rememberedPath !== path.resolve(databasePath)) {
+    throw new Error(
+      `REPORT_FILES_DATABASE_PATH points to ${databasePath}, but an earlier run stored reports in ${rememberedPath}. ` +
+        "Move that database to the new path, or set REPORT_FILES_DATABASE_PATH back to it.",
+    );
+  }
+
+  if (rememberedPath !== undefined && !fs.existsSync(rememberedPath)) {
+    throw missingDatabaseError(rememberedPath, markerPath);
+  }
+
   const sqliteStore = SqliteFilesStore.open(databasePath, store);
 
   fs.mkdirSync(dataDir, { recursive: true });

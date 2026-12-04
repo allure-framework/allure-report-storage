@@ -397,6 +397,27 @@ describe("withSqliteReportFiles", () => {
     expect(withSqliteReportFiles(fallback, root, () => undefined)).toBe(fallback);
   });
 
+  it("refuses to start with the flag when the database moved or went missing", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-sqlite-flag-test-"));
+    const fallback = new FsStore(path.join(root, "files"));
+    const enabledAt = (databasePath?: string) => (name: string) =>
+      name === "REPORT_FILES_STORE" ? "sqlite" : name === "REPORT_FILES_DATABASE_PATH" ? databasePath : undefined;
+
+    tempDirs.push(root);
+    (withSqliteReportFiles(fallback, root, enabledAt()) as SqliteFilesStore).close();
+
+    expect(() => withSqliteReportFiles(fallback, root, enabledAt(path.join(root, "new.sqlite")))).toThrow(
+      "an earlier run stored reports in",
+    );
+    expect(fs.existsSync(path.join(root, "new.sqlite"))).toBe(false);
+
+    for (const suffix of ["", "-wal", "-shm"]) {
+      fs.rmSync(path.join(root, `report-files.sqlite${suffix}`), { force: true });
+    }
+
+    expect(() => withSqliteReportFiles(fallback, root, enabledAt())).toThrow("report files database");
+  });
+
   it("writes to the configured store while the flag is off, replacing rows from when it was on", async () => {
     const { root, fallback, store } = createStores();
 
