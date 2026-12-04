@@ -6,9 +6,9 @@
 // MAX_BLOB_BYTES stay in the wrapped store.
 //
 // Off unless REPORT_FILES_STORE=sqlite. Reads fall back to the wrapped store, so reports written before the
-// flag was turned on keep working until retention removes them. When the flag is turned off again and the
-// database still exists, it stays open read-only: new files go to the wrapped store, and the reports and history
-// points written while the flag was on stay readable until retention removes them.
+// flag was turned on keep working until retention removes them. When the flag is turned off again, the database
+// stays open but takes no new files: they go to the wrapped store, and the reports and history points written
+// while the flag was on stay readable until retention removes them.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -24,6 +24,10 @@ import type { StaticFileData, StaticFileStore, StaticFileWriteOptions } from "..
 const MAX_BLOB_BYTES = 8 * 1024 * 1024;
 
 const BUSY_TIMEOUT_MS = 5000;
+
+// Remembers where the database is, so it is still found after REPORT_FILES_STORE and REPORT_FILES_DATABASE_PATH
+// are both removed.
+const DATABASE_PATH_MARKER = ".report-files-database";
 
 // Compression runs on the libuv thread pool, so other requests are served while a large file is (de)compressed.
 const gzip = promisify(gzipCallback);
@@ -66,13 +70,13 @@ export class SqliteFilesStore implements StaticFileStore {
   private constructor(
     private readonly db: DatabaseSync,
     private readonly fallback: StaticFileStore,
-    private readonly writable: boolean,
+    private readonly storeNewFiles: boolean,
   ) {}
 
   static open(
     databasePath: string,
     fallback: StaticFileStore,
-    { writable = true }: { writable?: boolean } = {},
+    { storeNewFiles = true }: { storeNewFiles?: boolean } = {},
   ): SqliteFilesStore {
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
 
@@ -96,7 +100,7 @@ export class SqliteFilesStore implements StaticFileStore {
       );
     `);
 
-    return new SqliteFilesStore(db, fallback, writable);
+    return new SqliteFilesStore(db, fallback, storeNewFiles);
   }
 
   async put(
@@ -108,7 +112,7 @@ export class SqliteFilesStore implements StaticFileStore {
     // Multipart uploads arrive as a Blob without a contentLength; its size is known without reading it.
     const declaredSize = options?.contentLength ?? (data instanceof Blob ? data.size : undefined);
 
-    if (!this.writable || (declaredSize !== undefined && declaredSize > MAX_BLOB_BYTES)) {
+    if (!this.storeNewFiles || (declaredSize !== undefined && declaredSize > MAX_BLOB_BYTES)) {
       return this.putInFallback(reportId, relativePath, data, options);
     }
 
@@ -174,7 +178,7 @@ export class SqliteFilesStore implements StaticFileStore {
   }
 
   async putHistory(reportId: string, data: StaticFileData): Promise<void> {
-    if (!this.writable) {
+    if (!this.storeNewFiles) {
       await this.fallback.putHistory(reportId, data);
       this.db.prepare("DELETE FROM report_history WHERE report_id = ?").run(reportId);
 
@@ -304,24 +308,50 @@ export class SqliteFilesStore implements StaticFileStore {
 }
 
 // Wraps the configured store when REPORT_FILES_STORE=sqlite. Without the flag it returns the store unchanged,
-// unless a database from an earlier run with the flag exists: then it wraps the store read-only. Returning the
-// plain store would hide the history points kept in the database, and history cleanup deletes the reports
-// behind a missing history point, along with older ones on the same branch.
+// unless a database from an earlier run with the flag exists: then it wraps the store without taking new files.
+// Returning the plain store would hide the history points kept in the database, and history cleanup deletes the
+// reports behind a missing history point, along with older ones on the same branch. For the same reason it
+// refuses to start when the database an earlier run used has gone missing.
 export const withSqliteReportFiles = (
   store: StaticFileStore,
   dataDir: string,
   env: (name: string) => string | undefined = (name) => process.env[name],
 ): StaticFileStore => {
   const mode = (env("REPORT_FILES_STORE") ?? "").trim().toLowerCase();
-  const databasePath = env("REPORT_FILES_DATABASE_PATH")?.trim() || path.join(dataDir, "report-files.sqlite");
+  const configuredPath = env("REPORT_FILES_DATABASE_PATH")?.trim() || undefined;
+  const defaultPath = path.join(dataDir, "report-files.sqlite");
+  const markerPath = path.join(dataDir, DATABASE_PATH_MARKER);
 
   if (mode === "" || mode === "default") {
-    return fs.existsSync(databasePath) ? SqliteFilesStore.open(databasePath, store, { writable: false }) : store;
+    const rememberedPath = fs.existsSync(markerPath)
+      ? fs.readFileSync(markerPath, "utf8").trim() || undefined
+      : undefined;
+    const databasePath = configuredPath ?? rememberedPath ?? defaultPath;
+
+    if (fs.existsSync(databasePath)) {
+      return SqliteFilesStore.open(databasePath, store, { storeNewFiles: false });
+    }
+
+    if (configuredPath !== undefined || rememberedPath !== undefined) {
+      throw new Error(
+        `REPORT_FILES_STORE is off, but the report files database ${databasePath} is missing. ` +
+          "Restore it: without it, history cleanup deletes the reports whose files it held. " +
+          `If those reports are gone, delete ${markerPath} and unset REPORT_FILES_DATABASE_PATH.`,
+      );
+    }
+
+    return store;
   }
 
   if (mode !== "sqlite") {
     throw new Error(`Unsupported REPORT_FILES_STORE value: ${mode} (use sqlite, or leave it unset)`);
   }
 
-  return SqliteFilesStore.open(databasePath, store);
+  const databasePath = configuredPath ?? defaultPath;
+  const sqliteStore = SqliteFilesStore.open(databasePath, store);
+
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(markerPath, path.resolve(databasePath));
+
+  return sqliteStore;
 };

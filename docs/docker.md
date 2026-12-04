@@ -95,7 +95,8 @@ REPORT_FILES_DATABASE_PATH=/data/report-files.sqlite
 - `REPORT_FILES_DATABASE_PATH`: optional, defaults to `<DATA_DIR>/report-files.sqlite`.
 - Shared assets and files larger than 8 MB stay in the configured storage backend (file system or S3).
 - Reports published before the option was enabled stay readable from the storage backend, so no migration is needed.
-- Reports published while the option is enabled live only in the database. If you turn the option off again, the server keeps reading from the database as long as the file exists, and stores new reports in the storage backend. Delete the database file only after retention has removed the reports in it.
+- Reports published while the option is enabled live only in the database. If you turn the option off again, the server keeps reading from the database and stores new reports in the storage backend. It remembers where the database is in `<DATA_DIR>/.report-files-database`, so this also works after removing `REPORT_FILES_DATABASE_PATH`.
+- If that database goes missing, the server refuses to start, because history cleanup would delete the reports stored in it. Once retention has removed those reports, stop the server and delete the database file, its `-wal` and `-shm` files, and `<DATA_DIR>/.report-files-database`.
 - Deleting a report runs an incremental vacuum, so freed space is returned to the volume.
 - Files are served decompressed; clients see no difference.
 
