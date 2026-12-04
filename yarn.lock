@@ -2013,7 +2013,7 @@ __metadata:
     "@types/node": "npm:^26.6.6"
     allure: "npm:^3.33.0"
     allure-vitest: "npm:^3.15.0"
-    hono: "npm:4.13.21"
+    hono: "npm:4.13.23"
     kysely: "npm:^0.29.9"
     lefthook: "npm:^2.2.2"
     node-cron: "npm:^4.6.0"
@@ -2934,10 +2934,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"hono@npm:4.13.21":
-  version: 4.13.21
-  resolution: "hono@npm:4.13.21"
-  checksum: 10/bb14ae4feb17ad27599bf6e45539e607f76fa027f7088af5f88c34751bac601d28d757c3c7db0a3782a3b9a7743ab4e648e6eae26e851d9534a0c3d2331a2cf4
+"hono@npm:4.13.23":
+  version: 4.13.23
+  resolution: "hono@npm:4.13.23"
+  checksum: 10/70ed92d48f651450e151fc2bfd67a0ba70bccff77e874cb6bf0bd528a9b74b62e3cc3b7a9fb1e2a8e18f058f9ebf2f953f6bebee2f43c2b18529836cf8465f80
   languageName: node
   linkType: hard
 
