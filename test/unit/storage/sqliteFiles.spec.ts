@@ -5,8 +5,11 @@ import { Readable } from "node:stream";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import type { Report } from "../../../src/model.js";
+import type { ReportRepository } from "../../../src/repositories/api.js";
 import { FsStore } from "../../../src/storage/fs.js";
 import { SqliteFilesStore, withSqliteReportFiles } from "../../../src/storage/sqliteFiles.js";
+import { resolveSerializedHistoryDataPoints } from "../../../src/utils/history.js";
 
 const tempDirs: string[] = [];
 const openStores: SqliteFilesStore[] = [];
@@ -137,9 +140,73 @@ describe("SqliteFilesStore", () => {
 
 describe("withSqliteReportFiles", () => {
   it("returns the configured store when the flag is not set", () => {
-    const fallback = new FsStore(path.join(os.tmpdir(), "unused"));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-sqlite-flag-test-"));
+    const fallback = new FsStore(path.join(root, "files"));
 
-    expect(withSqliteReportFiles(fallback, os.tmpdir(), () => undefined)).toBe(fallback);
+    tempDirs.push(root);
+
+    expect(withSqliteReportFiles(fallback, root, () => undefined)).toBe(fallback);
+    expect(fs.existsSync(path.join(root, "report-files.sqlite"))).toBe(false);
+  });
+
+  it("keeps the database readable after the flag is turned off again", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-sqlite-flag-test-"));
+    const fallback = new FsStore(path.join(root, "files"));
+    const point = (id: string) => new TextEncoder().encode(JSON.stringify({ uuid: id }));
+    const report = (id: string) => ({ id, branch: "main" }) as Report;
+    const deleted: string[] = [];
+    const reports = { delete: async (id: string) => deleted.push(id) > 0 } as unknown as ReportRepository;
+
+    tempDirs.push(root);
+
+    await fallback.putHistory("r1", point("r1"));
+    await fallback.put("r1", "index.html", new TextEncoder().encode("r1"));
+
+    const enabled = withSqliteReportFiles(fallback, root, (name) =>
+      name === "REPORT_FILES_STORE" ? "sqlite" : undefined,
+    ) as SqliteFilesStore;
+
+    await enabled.putHistory("r2", point("r2"));
+    await enabled.put("r2", "index.html", new TextEncoder().encode("r2"));
+    enabled.close();
+
+    const disabled = withSqliteReportFiles(fallback, root, () => undefined) as SqliteFilesStore;
+
+    openStores.push(disabled);
+    await disabled.putHistory("r3", point("r3"));
+    await disabled.put("r3", "index.html", new TextEncoder().encode("r3"));
+
+    const history = await resolveSerializedHistoryDataPoints(
+      disabled,
+      reports,
+      [report("r3"), report("r2"), report("r1")],
+      "main",
+    );
+
+    expect(history.map((dataPoint) => text(dataPoint))).toEqual(["r3", "r2", "r1"].map((id) => `{"uuid":"${id}"}`));
+    expect(deleted).toEqual([]);
+    expect(text(await disabled.get("r2", "index.html"))).toBe("r2");
+    expect(fs.existsSync(path.join(root, "files", "r3", "index.html"))).toBe(true);
+    expect(text(await fallback.getHistory("r3"))).toBe('{"uuid":"r3"}');
+  });
+
+  it("writes to the configured store while the flag is off, replacing rows from when it was on", async () => {
+    const { root, fallback, store } = createStores();
+
+    await store.put("r1", "index.html", new TextEncoder().encode("from the database"));
+    await store.putHistory("r1", new TextEncoder().encode("old point"));
+    store.close();
+    openStores.splice(openStores.indexOf(store), 1);
+
+    const readOnly = SqliteFilesStore.open(path.join(root, "report-files.sqlite"), fallback, { writable: false });
+
+    openStores.push(readOnly);
+    await readOnly.put("r1", "index.html", new TextEncoder().encode("from disk"));
+    await readOnly.putHistory("r1", new TextEncoder().encode("new point"));
+
+    expect(text(await readOnly.get("r1", "index.html"))).toBe("from disk");
+    expect(text(await readOnly.getHistory("r1"))).toBe("new point");
+    expect(text(await fallback.get("r1", "index.html"))).toBe("from disk");
   });
 
   it("wraps the store when REPORT_FILES_STORE=sqlite", () => {

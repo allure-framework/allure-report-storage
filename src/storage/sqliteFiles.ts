@@ -6,8 +6,9 @@
 // MAX_BLOB_BYTES stay in the wrapped store.
 //
 // Off unless REPORT_FILES_STORE=sqlite. Reads fall back to the wrapped store, so reports written before the
-// flag was turned on keep working until retention removes them; turning the flag off again loses access to
-// the reports written while it was on.
+// flag was turned on keep working until retention removes them. When the flag is turned off again and the
+// database still exists, it stays open read-only: new files go to the wrapped store, and the reports and history
+// points written while the flag was on stay readable until retention removes them.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -49,9 +50,14 @@ export class SqliteFilesStore implements StaticFileStore {
   private constructor(
     private readonly db: DatabaseSync,
     private readonly fallback: StaticFileStore,
+    private readonly writable: boolean,
   ) {}
 
-  static open(databasePath: string, fallback: StaticFileStore): SqliteFilesStore {
+  static open(
+    databasePath: string,
+    fallback: StaticFileStore,
+    { writable = true }: { writable?: boolean } = {},
+  ): SqliteFilesStore {
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
 
     const db = new DatabaseSync(databasePath);
@@ -74,7 +80,7 @@ export class SqliteFilesStore implements StaticFileStore {
       );
     `);
 
-    return new SqliteFilesStore(db, fallback);
+    return new SqliteFilesStore(db, fallback, writable);
   }
 
   async put(
@@ -83,7 +89,7 @@ export class SqliteFilesStore implements StaticFileStore {
     data: StaticFileData,
     options?: StaticFileWriteOptions,
   ): Promise<void> {
-    if (options?.contentLength !== undefined && options.contentLength > MAX_BLOB_BYTES) {
+    if (!this.writable || (options?.contentLength !== undefined && options.contentLength > MAX_BLOB_BYTES)) {
       return this.putInFallback(reportId, relativePath, data, options);
     }
 
@@ -133,6 +139,13 @@ export class SqliteFilesStore implements StaticFileStore {
   }
 
   async putHistory(reportId: string, data: StaticFileData): Promise<void> {
+    if (!this.writable) {
+      await this.fallback.putHistory(reportId, data);
+      this.db.prepare("DELETE FROM report_history WHERE report_id = ?").run(reportId);
+
+      return;
+    }
+
     this.db
       .prepare("INSERT OR REPLACE INTO report_history (report_id, data) VALUES (?, ?)")
       .run(reportId, gzipSync(await readAll(data)));
@@ -181,23 +194,25 @@ export class SqliteFilesStore implements StaticFileStore {
   }
 }
 
-// Wraps the configured store when REPORT_FILES_STORE=sqlite; returns it unchanged otherwise.
+// Wraps the configured store when REPORT_FILES_STORE=sqlite. Without the flag it returns the store unchanged,
+// unless a database from an earlier run with the flag exists: then it wraps the store read-only. Returning the
+// plain store would hide the history points kept in the database, and history cleanup deletes the reports
+// behind a missing history point, along with older ones on the same branch.
 export const withSqliteReportFiles = (
   store: StaticFileStore,
   dataDir: string,
   env: (name: string) => string | undefined = (name) => process.env[name],
 ): StaticFileStore => {
   const mode = (env("REPORT_FILES_STORE") ?? "").trim().toLowerCase();
+  const databasePath = env("REPORT_FILES_DATABASE_PATH")?.trim() || path.join(dataDir, "report-files.sqlite");
 
   if (mode === "" || mode === "default") {
-    return store;
+    return fs.existsSync(databasePath) ? SqliteFilesStore.open(databasePath, store, { writable: false }) : store;
   }
 
   if (mode !== "sqlite") {
     throw new Error(`Unsupported REPORT_FILES_STORE value: ${mode} (use sqlite, or leave it unset)`);
   }
-
-  const databasePath = env("REPORT_FILES_DATABASE_PATH")?.trim() || path.join(dataDir, "report-files.sqlite");
 
   return SqliteFilesStore.open(databasePath, store);
 };
