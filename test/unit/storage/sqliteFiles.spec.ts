@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -100,6 +101,25 @@ describe("SqliteFilesStore", () => {
 
     expect(await store.list("r1")).toEqual([]);
     expect(await store.getHistory("r1")).toBeNull();
+  });
+
+  it("returns the space of deleted reports and history points to the volume while open", async () => {
+    const { root, store } = createStores();
+    const databasePath = path.join(root, "report-files.sqlite");
+    const sizeOf = (file: string) => (fs.existsSync(file) ? fs.statSync(file).size : 0);
+    const onDisk = () => sizeOf(databasePath) + sizeOf(`${databasePath}-wal`);
+
+    for (let index = 0; index < 4; index += 1) {
+      await store.put("r1", `attachments/${index}.bin`, randomBytes(4 * 1024 * 1024));
+    }
+    await store.putHistory("r1", randomBytes(1024 * 1024));
+
+    expect(onDisk()).toBeGreaterThan(17 * 1024 * 1024);
+
+    await Promise.all([store.delete("r1"), store.deleteHistory("r1")]);
+
+    expect(sizeOf(databasePath)).toBeLessThan(256 * 1024);
+    expect(sizeOf(`${databasePath}-wal`)).toBe(0);
   });
 
   it("keeps shared assets in the wrapped store", async () => {

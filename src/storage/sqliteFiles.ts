@@ -161,6 +161,7 @@ export class SqliteFilesStore implements StaticFileStore {
 
   async deleteHistory(reportId: string): Promise<void> {
     this.db.prepare("DELETE FROM report_history WHERE report_id = ?").run(reportId);
+    this.reclaimSpace();
     await this.fallback.deleteHistory(reportId);
   }
 
@@ -188,9 +189,13 @@ export class SqliteFilesStore implements StaticFileStore {
     this.db.prepare("DELETE FROM report_files WHERE report_id = ? AND path = ?").run(reportId, relativePath);
   }
 
-  // Returns the pages freed by deleted reports to the filesystem, so the volume shrinks with retention.
+  // Returns the pages freed by deleted reports and history points to the filesystem, so the volume shrinks with
+  // retention. The vacuum itself goes through the WAL, which keeps its size across a normal checkpoint, so the
+  // checkpoint truncates it. If a reader still needs the WAL, the checkpoint stops short and the next delete
+  // tries again.
   private reclaimSpace(): void {
     this.db.exec("PRAGMA incremental_vacuum");
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   }
 }
 
