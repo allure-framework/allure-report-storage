@@ -180,7 +180,7 @@ const main = async (): Promise<void> => {
     projects: await SqliteProjectRepository.create({ databasePath }),
     reports: await SqliteReportRepository.create({ databasePath }),
   };
-  const fileStore = withSqliteReportFiles(createFileStore(), dataDir);
+  const fileStore = withSqliteReportFiles(createFileStore(), { dataDir, markerDir: path.dirname(databasePath) });
   const app = await buildApp({ repositories, fileStore, accessToken, mainBranch, publicUrl, retentionPolicy, secret });
 
   startRetentionSweep({ fileStore, repositories });

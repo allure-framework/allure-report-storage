@@ -305,7 +305,7 @@ describe("withSqliteReportFiles", () => {
 
     tempDirs.push(root);
 
-    expect(withSqliteReportFiles(fallback, root, () => undefined)).toBe(fallback);
+    expect(withSqliteReportFiles(fallback, { dataDir: root }, () => undefined)).toBe(fallback);
     expect(fs.existsSync(path.join(root, "report-files.sqlite"))).toBe(false);
   });
 
@@ -316,7 +316,7 @@ describe("withSqliteReportFiles", () => {
     tempDirs.push(root);
 
     expect(
-      withSqliteReportFiles(fallback, root, (name) =>
+      withSqliteReportFiles(fallback, { dataDir: root }, (name) =>
         name === "REPORT_FILES_DATABASE_PATH" ? path.join(root, "report-files.sqlite") : undefined,
       ),
     ).toBe(fallback);
@@ -335,7 +335,7 @@ describe("withSqliteReportFiles", () => {
     await fallback.putHistory("r1", point("r1"));
     await fallback.put("r1", "index.html", new TextEncoder().encode("r1"));
 
-    const enabled = withSqliteReportFiles(fallback, root, (name) =>
+    const enabled = withSqliteReportFiles(fallback, { dataDir: root }, (name) =>
       name === "REPORT_FILES_STORE" ? "sqlite" : undefined,
     ) as SqliteFilesStore;
 
@@ -345,7 +345,7 @@ describe("withSqliteReportFiles", () => {
     enabled.close();
     openStores.splice(openStores.indexOf(enabled), 1);
 
-    const disabled = withSqliteReportFiles(fallback, root, () => undefined) as SqliteFilesStore;
+    const disabled = withSqliteReportFiles(fallback, { dataDir: root }, () => undefined) as SqliteFilesStore;
 
     openStores.push(disabled);
     await disabled.putHistory("r3", point("r3"));
@@ -372,7 +372,7 @@ describe("withSqliteReportFiles", () => {
 
     tempDirs.push(root);
 
-    const enabled = withSqliteReportFiles(fallback, root, (name) =>
+    const enabled = withSqliteReportFiles(fallback, { dataDir: root }, (name) =>
       name === "REPORT_FILES_STORE" ? "sqlite" : name === "REPORT_FILES_DATABASE_PATH" ? databasePath : undefined,
     ) as SqliteFilesStore;
 
@@ -381,7 +381,7 @@ describe("withSqliteReportFiles", () => {
     enabled.close();
     openStores.splice(openStores.indexOf(enabled), 1);
 
-    const disabled = withSqliteReportFiles(fallback, root, () => undefined) as SqliteFilesStore;
+    const disabled = withSqliteReportFiles(fallback, { dataDir: root }, () => undefined) as SqliteFilesStore;
 
     openStores.push(disabled);
 
@@ -396,18 +396,47 @@ describe("withSqliteReportFiles", () => {
 
     tempDirs.push(root);
 
-    const enabled = withSqliteReportFiles(fallback, root, (name) =>
+    const enabled = withSqliteReportFiles(fallback, { dataDir: root }, (name) =>
       name === "REPORT_FILES_STORE" ? "sqlite" : name === "REPORT_FILES_DATABASE_PATH" ? databasePath : undefined,
     ) as SqliteFilesStore;
 
     enabled.close();
     fs.rmSync(path.dirname(databasePath), { recursive: true, force: true });
 
-    expect(() => withSqliteReportFiles(fallback, root, () => undefined)).toThrow("report files database");
+    expect(() => withSqliteReportFiles(fallback, { dataDir: root }, () => undefined)).toThrow("report files database");
 
     fs.rmSync(path.join(root, ".report-files-database"));
 
-    expect(withSqliteReportFiles(fallback, root, () => undefined)).toBe(fallback);
+    expect(withSqliteReportFiles(fallback, { dataDir: root }, () => undefined)).toBe(fallback);
+  });
+
+  it("keeps the marker next to the reports database, not in the data directory", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-sqlite-flag-test-"));
+    const fallback = new FsStore(path.join(root, "files"));
+    const databasePath = path.join(root, "volume", "files.sqlite");
+    const markerDir = path.join(root, "volume");
+
+    tempDirs.push(root);
+
+    const enabled = withSqliteReportFiles(fallback, { dataDir: path.join(root, "container-1"), markerDir }, (name) =>
+      name === "REPORT_FILES_STORE" ? "sqlite" : name === "REPORT_FILES_DATABASE_PATH" ? databasePath : undefined,
+    ) as SqliteFilesStore;
+
+    openStores.push(enabled);
+    await enabled.putHistory("r1", new TextEncoder().encode('{"uuid":"r1"}'));
+    enabled.close();
+    openStores.splice(openStores.indexOf(enabled), 1);
+
+    const disabled = withSqliteReportFiles(
+      fallback,
+      { dataDir: path.join(root, "container-2"), markerDir },
+      () => undefined,
+    ) as SqliteFilesStore;
+
+    openStores.push(disabled);
+
+    expect(fs.existsSync(path.join(root, "container-1", ".report-files-database"))).toBe(false);
+    expect(text(await disabled.getHistory("r1"))).toBe('{"uuid":"r1"}');
   });
 
   it("refuses to start with the flag when the database moved or went missing", () => {
@@ -417,9 +446,9 @@ describe("withSqliteReportFiles", () => {
       name === "REPORT_FILES_STORE" ? "sqlite" : name === "REPORT_FILES_DATABASE_PATH" ? databasePath : undefined;
 
     tempDirs.push(root);
-    (withSqliteReportFiles(fallback, root, enabledAt()) as SqliteFilesStore).close();
+    (withSqliteReportFiles(fallback, { dataDir: root }, enabledAt()) as SqliteFilesStore).close();
 
-    expect(() => withSqliteReportFiles(fallback, root, enabledAt(path.join(root, "new.sqlite")))).toThrow(
+    expect(() => withSqliteReportFiles(fallback, { dataDir: root }, enabledAt(path.join(root, "new.sqlite")))).toThrow(
       "an earlier run stored reports in",
     );
     expect(fs.existsSync(path.join(root, "new.sqlite"))).toBe(false);
@@ -428,7 +457,7 @@ describe("withSqliteReportFiles", () => {
       fs.rmSync(path.join(root, `report-files.sqlite${suffix}`), { force: true });
     }
 
-    expect(() => withSqliteReportFiles(fallback, root, enabledAt())).toThrow("report files database");
+    expect(() => withSqliteReportFiles(fallback, { dataDir: root }, enabledAt())).toThrow("report files database");
   });
 
   it("writes to the configured store while the flag is off, replacing rows from when it was on", async () => {
@@ -456,7 +485,7 @@ describe("withSqliteReportFiles", () => {
 
     tempDirs.push(root);
 
-    const store = withSqliteReportFiles(fallback, root, (name) =>
+    const store = withSqliteReportFiles(fallback, { dataDir: root }, (name) =>
       name === "REPORT_FILES_STORE" ? "sqlite" : undefined,
     ) as SqliteFilesStore;
 
@@ -468,7 +497,7 @@ describe("withSqliteReportFiles", () => {
 
   it("rejects an unknown value", () => {
     expect(() =>
-      withSqliteReportFiles(new FsStore(os.tmpdir()), os.tmpdir(), (name) =>
+      withSqliteReportFiles(new FsStore(os.tmpdir()), { dataDir: os.tmpdir() }, (name) =>
         name === "REPORT_FILES_STORE" ? "postgres" : undefined,
       ),
     ).toThrow("Unsupported REPORT_FILES_STORE value");

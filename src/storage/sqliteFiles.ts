@@ -365,15 +365,17 @@ const missingDatabaseError = (databasePath: string, markerPath: string): Error =
 // reports behind a missing history point, along with older ones on the same branch. For the same reason it
 // refuses to start, with or without the flag, when the database an earlier run used has gone missing or the flag
 // points at a different one.
+// markerDir should be where the reports database lives: the marker has to survive restarts exactly as long as the
+// report records it protects.
 export const withSqliteReportFiles = (
   store: StaticFileStore,
-  dataDir: string,
+  { dataDir, markerDir = dataDir }: { dataDir: string; markerDir?: string },
   env: (name: string) => string | undefined = (name) => process.env[name],
 ): StaticFileStore => {
   const mode = (env("REPORT_FILES_STORE") ?? "").trim().toLowerCase();
   const configuredPath = env("REPORT_FILES_DATABASE_PATH")?.trim() || undefined;
   const defaultPath = path.join(dataDir, "report-files.sqlite");
-  const markerPath = path.join(dataDir, DATABASE_PATH_MARKER);
+  const markerPath = path.join(markerDir, DATABASE_PATH_MARKER);
   const rememberedPath = fs.existsSync(markerPath)
     ? fs.readFileSync(markerPath, "utf8").trim() || undefined
     : undefined;
@@ -411,7 +413,7 @@ export const withSqliteReportFiles = (
 
   const sqliteStore = SqliteFilesStore.open(databasePath, store);
 
-  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(markerDir, { recursive: true });
   fs.writeFileSync(markerPath, path.resolve(databasePath));
 
   return sqliteStore;
