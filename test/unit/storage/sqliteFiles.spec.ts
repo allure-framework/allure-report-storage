@@ -126,6 +126,23 @@ describe("SqliteFilesStore", () => {
     expect(Buffer.from((await store.getHistory("r1"))!).equals(data)).toBe(true);
   });
 
+  it("drops a write that is still compressing when its report is deleted", async () => {
+    const { store } = createStores();
+    const file = store.put("r1", "attachments/a.bin", randomBytes(2 * 1024 * 1024));
+    const history = store.putHistory("r1", randomBytes(2 * 1024 * 1024));
+
+    await Promise.all([store.delete("r1"), store.deleteHistory("r1")]);
+    await Promise.all([file, history]);
+
+    expect(await store.list("r1")).toEqual([]);
+    expect(await store.get("r1", "attachments/a.bin")).toBeNull();
+    expect(await store.getHistory("r1")).toBeNull();
+
+    await store.put("r1", "index.html", new TextEncoder().encode("new draft"));
+
+    expect(text(await store.get("r1", "index.html"))).toBe("new draft");
+  });
+
   it("returns the space of deleted reports and history points to the volume while open", async () => {
     const { root, store } = createStores();
     const databasePath = path.join(root, "report-files.sqlite");

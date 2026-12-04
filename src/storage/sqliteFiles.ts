@@ -53,8 +53,15 @@ const readAll = async (data: StaticFileData): Promise<Uint8Array> => {
 
 const toArrayBufferView = (data: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(data);
 
+// A write that awaits its body or gzip before its INSERT; a delete of the same report in the meantime cancels it.
+interface PendingWrite {
+  kind: "file" | "history";
+  cancelled: boolean;
+}
+
 export class SqliteFilesStore implements StaticFileStore {
   private pendingReclaim: Promise<void> | null = null;
+  private readonly pendingWrites = new Map<string, Set<PendingWrite>>();
 
   private constructor(
     private readonly db: DatabaseSync,
@@ -105,21 +112,31 @@ export class SqliteFilesStore implements StaticFileStore {
       return this.putInFallback(reportId, relativePath, data, options);
     }
 
-    const bytes = await readAll(data);
+    const write = this.startWrite(reportId, "file");
 
-    if (options?.contentLength !== undefined && bytes.byteLength !== options.contentLength) {
-      throw new Error(`uploaded file size mismatch: expected ${options.contentLength}, received ${bytes.byteLength}`);
+    try {
+      const bytes = await readAll(data);
+
+      if (options?.contentLength !== undefined && bytes.byteLength !== options.contentLength) {
+        throw new Error(`uploaded file size mismatch: expected ${options.contentLength}, received ${bytes.byteLength}`);
+      }
+
+      if (bytes.byteLength > MAX_BLOB_BYTES) {
+        return await this.putInFallback(reportId, relativePath, bytes, options);
+      }
+
+      const compressed = await gzip(bytes);
+
+      if (write.cancelled) {
+        return;
+      }
+
+      this.db
+        .prepare("INSERT OR REPLACE INTO report_files (report_id, path, size, data) VALUES (?, ?, ?, ?)")
+        .run(reportId, relativePath, bytes.byteLength, compressed);
+    } finally {
+      this.finishWrite(reportId, write);
     }
-
-    if (bytes.byteLength > MAX_BLOB_BYTES) {
-      return this.putInFallback(reportId, relativePath, bytes, options);
-    }
-
-    const compressed = await gzip(bytes);
-
-    this.db
-      .prepare("INSERT OR REPLACE INTO report_files (report_id, path, size, data) VALUES (?, ?, ?, ?)")
-      .run(reportId, relativePath, bytes.byteLength, compressed);
   }
 
   async get(reportId: string, relativePath: string): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -147,6 +164,7 @@ export class SqliteFilesStore implements StaticFileStore {
   }
 
   async delete(reportId: string): Promise<void> {
+    this.cancelWrites(reportId, "file");
     this.db.prepare("DELETE FROM report_files WHERE report_id = ?").run(reportId);
 
     const reclaimed = this.reclaimSpaceSoon();
@@ -163,9 +181,21 @@ export class SqliteFilesStore implements StaticFileStore {
       return;
     }
 
-    const compressed = await gzip(await readAll(data));
+    const write = this.startWrite(reportId, "history");
 
-    this.db.prepare("INSERT OR REPLACE INTO report_history (report_id, data) VALUES (?, ?)").run(reportId, compressed);
+    try {
+      const compressed = await gzip(await readAll(data));
+
+      if (write.cancelled) {
+        return;
+      }
+
+      this.db
+        .prepare("INSERT OR REPLACE INTO report_history (report_id, data) VALUES (?, ?)")
+        .run(reportId, compressed);
+    } finally {
+      this.finishWrite(reportId, write);
+    }
   }
 
   async getHistory(reportId: string): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -177,6 +207,7 @@ export class SqliteFilesStore implements StaticFileStore {
   }
 
   async deleteHistory(reportId: string): Promise<void> {
+    this.cancelWrites(reportId, "history");
     this.db.prepare("DELETE FROM report_history WHERE report_id = ?").run(reportId);
 
     const reclaimed = this.reclaimSpaceSoon();
@@ -207,6 +238,34 @@ export class SqliteFilesStore implements StaticFileStore {
   ): Promise<void> {
     await this.fallback.put(reportId, relativePath, data, options);
     this.db.prepare("DELETE FROM report_files WHERE report_id = ? AND path = ?").run(reportId, relativePath);
+  }
+
+  private startWrite(reportId: string, kind: PendingWrite["kind"]): PendingWrite {
+    const write: PendingWrite = { kind, cancelled: false };
+    const writes = this.pendingWrites.get(reportId) ?? new Set<PendingWrite>();
+
+    writes.add(write);
+    this.pendingWrites.set(reportId, writes);
+
+    return write;
+  }
+
+  private finishWrite(reportId: string, write: PendingWrite): void {
+    const writes = this.pendingWrites.get(reportId);
+
+    writes?.delete(write);
+
+    if (writes?.size === 0) {
+      this.pendingWrites.delete(reportId);
+    }
+  }
+
+  private cancelWrites(reportId: string, kind: PendingWrite["kind"]): void {
+    for (const write of this.pendingWrites.get(reportId) ?? []) {
+      if (write.kind === kind) {
+        write.cancelled = true;
+      }
+    }
   }
 
   // Callers delete a report's files and its history point together, so deletes in the same tick share one reclaim.
