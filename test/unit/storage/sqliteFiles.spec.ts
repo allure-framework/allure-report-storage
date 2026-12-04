@@ -141,6 +141,17 @@ describe("SqliteFilesStore", () => {
     expect((await store.get("r1", "attachments/video.webm"))?.byteLength).toBe(big.byteLength);
   });
 
+  it("passes a Blob above the size limit to the wrapped store without buffering it", async () => {
+    const { root, store } = createStores();
+    const blob = new Blob([new Uint8Array(9 * 1024 * 1024)]);
+
+    blob.arrayBuffer = () => Promise.reject(new Error("the Blob was buffered"));
+
+    await store.put("r1", "attachments/video.webm", blob);
+
+    expect(fs.statSync(path.join(root, "files", "r1", "attachments", "video.webm")).size).toBe(blob.size);
+  });
+
   it("serves a replacement above the size limit instead of the earlier small file", async () => {
     const { store } = createStores();
     const big = new Uint8Array(8 * 1024 * 1024 + 1);

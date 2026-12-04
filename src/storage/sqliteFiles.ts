@@ -89,7 +89,10 @@ export class SqliteFilesStore implements StaticFileStore {
     data: StaticFileData,
     options?: StaticFileWriteOptions,
   ): Promise<void> {
-    if (!this.writable || (options?.contentLength !== undefined && options.contentLength > MAX_BLOB_BYTES)) {
+    // Multipart uploads arrive as a Blob without a contentLength; its size is known without reading it.
+    const declaredSize = options?.contentLength ?? (data instanceof Blob ? data.size : undefined);
+
+    if (!this.writable || (declaredSize !== undefined && declaredSize > MAX_BLOB_BYTES)) {
       return this.putInFallback(reportId, relativePath, data, options);
     }
 
