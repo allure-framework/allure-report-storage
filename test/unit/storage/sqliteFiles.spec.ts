@@ -103,6 +103,28 @@ describe("SqliteFilesStore", () => {
     expect(await store.getHistory("r1")).toBeNull();
   });
 
+  it("compresses and decompresses without blocking the event loop", async () => {
+    const { store } = createStores();
+    const data = randomBytes(4 * 1024 * 1024);
+    const letsCallbacksRun = async (work: () => Promise<unknown>): Promise<boolean> => {
+      let ran = false;
+
+      setImmediate(() => {
+        ran = true;
+      });
+      await work();
+
+      return ran;
+    };
+
+    expect(await letsCallbacksRun(() => store.put("r1", "attachments/a.bin", data))).toBe(true);
+    expect(await letsCallbacksRun(() => store.get("r1", "attachments/a.bin"))).toBe(true);
+    expect(await letsCallbacksRun(() => store.putHistory("r1", data))).toBe(true);
+    expect(await letsCallbacksRun(() => store.getHistory("r1"))).toBe(true);
+    expect(Buffer.from((await store.get("r1", "attachments/a.bin"))!).equals(data)).toBe(true);
+    expect(Buffer.from((await store.getHistory("r1"))!).equals(data)).toBe(true);
+  });
+
   it("returns the space of deleted reports and history points to the volume while open", async () => {
     const { root, store } = createStores();
     const databasePath = path.join(root, "report-files.sqlite");

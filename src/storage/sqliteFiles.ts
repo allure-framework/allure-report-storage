@@ -14,13 +14,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gunzip as gunzipCallback, gzip as gzipCallback } from "node:zlib";
 
 import type { StaticFileData, StaticFileStore, StaticFileWriteOptions } from "../model.js";
 
 // Larger files (videos, big attachments) gain little from avoiding block rounding and would be buffered
 // in memory, so they go to the wrapped store.
 const MAX_BLOB_BYTES = 8 * 1024 * 1024;
+
+// Compression runs on the libuv thread pool, so other requests are served while a large file is (de)compressed.
+const gzip = promisify(gzipCallback);
+const gunzip = promisify(gunzipCallback);
 
 const readAll = async (data: StaticFileData): Promise<Uint8Array> => {
   if (data instanceof Uint8Array) {
@@ -106,9 +111,11 @@ export class SqliteFilesStore implements StaticFileStore {
       return this.putInFallback(reportId, relativePath, bytes, options);
     }
 
+    const compressed = await gzip(bytes);
+
     this.db
       .prepare("INSERT OR REPLACE INTO report_files (report_id, path, size, data) VALUES (?, ?, ?, ?)")
-      .run(reportId, relativePath, bytes.byteLength, gzipSync(bytes));
+      .run(reportId, relativePath, bytes.byteLength, compressed);
   }
 
   async get(reportId: string, relativePath: string): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -116,7 +123,7 @@ export class SqliteFilesStore implements StaticFileStore {
       .prepare("SELECT data FROM report_files WHERE report_id = ? AND path = ?")
       .get(reportId, relativePath) as { data: Uint8Array } | undefined;
 
-    return row ? toArrayBufferView(gunzipSync(row.data)) : this.fallback.get(reportId, relativePath);
+    return row ? toArrayBufferView(await gunzip(row.data)) : this.fallback.get(reportId, relativePath);
   }
 
   async exists(reportId: string, relativePath: string): Promise<boolean> {
@@ -149,9 +156,9 @@ export class SqliteFilesStore implements StaticFileStore {
       return;
     }
 
-    this.db
-      .prepare("INSERT OR REPLACE INTO report_history (report_id, data) VALUES (?, ?)")
-      .run(reportId, gzipSync(await readAll(data)));
+    const compressed = await gzip(await readAll(data));
+
+    this.db.prepare("INSERT OR REPLACE INTO report_history (report_id, data) VALUES (?, ?)").run(reportId, compressed);
   }
 
   async getHistory(reportId: string): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -159,7 +166,7 @@ export class SqliteFilesStore implements StaticFileStore {
       | { data: Uint8Array }
       | undefined;
 
-    return row ? toArrayBufferView(gunzipSync(row.data)) : this.fallback.getHistory(reportId);
+    return row ? toArrayBufferView(await gunzip(row.data)) : this.fallback.getHistory(reportId);
   }
 
   async deleteHistory(reportId: string): Promise<void> {
