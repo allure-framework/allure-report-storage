@@ -18,6 +18,7 @@ import { promisify } from "node:util";
 import { gunzip as gunzipCallback, gzip as gzipCallback } from "node:zlib";
 
 import type { StaticFileData, StaticFileStore, StaticFileWriteOptions } from "../model.js";
+import { createErrorLog } from "../utils/error.js";
 
 // Larger files (videos, big attachments) gain little from avoiding block rounding and would be buffered
 // in memory, so they go to the wrapped store.
@@ -300,11 +301,16 @@ export class SqliteFilesStore implements StaticFileStore {
   }
 
   // Deletes that happen while a reclaim is pending or running join it: the vacuum loop picks up their pages, and
-  // the checkpoint runs once for the batch.
+  // the checkpoint runs once for the batch. Reclaiming is best effort: the rows are already gone, so a failure
+  // (another connection holding the write lock, a full disk) is logged and the next delete tries again.
   private reclaimSpaceSoon(): Promise<void> {
-    this.pendingReclaim ??= this.reclaimSpace().finally(() => {
-      this.pendingReclaim = null;
-    });
+    this.pendingReclaim ??= this.reclaimSpace()
+      .catch((error: unknown) => {
+        console.error(createErrorLog("report files space reclaim failed", error));
+      })
+      .finally(() => {
+        this.pendingReclaim = null;
+      });
 
     return this.pendingReclaim;
   }

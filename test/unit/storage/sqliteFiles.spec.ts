@@ -5,7 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Report } from "../../../src/model.js";
 import type { ReportRepository } from "../../../src/repositories/api.js";
@@ -215,6 +215,40 @@ describe("SqliteFilesStore", () => {
 
     expect(fs.statSync(databasePath).size).toBeLessThan(256 * 1024);
     expect(longestGapMs).toBeLessThan(60);
+  });
+
+  it("logs a failed space reclaim instead of failing the delete", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-sqlite-files-test-"));
+    const slowFallback = new (class extends FsStore {
+      override async delete(reportId: string): Promise<void> {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        await super.delete(reportId);
+      }
+    })(path.join(root, "files"));
+    const store = SqliteFilesStore.open(path.join(root, "report-files.sqlite"), slowFallback);
+    const db = (store as unknown as { db: DatabaseSync }).db;
+    const exec = db.exec.bind(db);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    tempDirs.push(root);
+    openStores.push(store);
+    db.exec = (sql: string) => {
+      if (sql.includes("incremental_vacuum")) {
+        throw new Error("database is locked");
+      }
+
+      exec(sql);
+    };
+
+    try {
+      await store.put("r1", "attachments/a.bin", randomBytes(1024 * 1024));
+      await expect(Promise.all([store.delete("r1"), store.deleteHistory("r1")])).resolves.toBeDefined();
+
+      expect(await store.list("r1")).toEqual([]);
+      expect(logged).toHaveBeenCalledWith(expect.objectContaining({ event: "report files space reclaim failed" }));
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("keeps shared assets in the wrapped store", async () => {
