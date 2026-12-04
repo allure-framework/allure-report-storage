@@ -117,6 +117,22 @@ describe("SqliteFilesStore", () => {
     expect(fs.existsSync(path.join(root, "files", "r1", "attachments", "video.webm"))).toBe(true);
     expect((await store.get("r1", "attachments/video.webm"))?.byteLength).toBe(big.byteLength);
   });
+
+  it("serves a replacement above the size limit instead of the earlier small file", async () => {
+    const { store } = createStores();
+    const big = new Uint8Array(8 * 1024 * 1024 + 1);
+
+    await store.put("r1", "attachments/a.bin", new TextEncoder().encode("original"));
+    await store.put("r1", "attachments/a.bin", big, { contentLength: big.byteLength });
+
+    expect((await store.get("r1", "attachments/a.bin"))?.byteLength).toBe(big.byteLength);
+
+    await store.put("r1", "attachments/b.bin", new TextEncoder().encode("original"));
+    await store.put("r1", "attachments/b.bin", Readable.from([Buffer.from(big)]));
+
+    expect((await store.get("r1", "attachments/b.bin"))?.byteLength).toBe(big.byteLength);
+    expect((await store.list("r1")).sort()).toEqual(["attachments/a.bin", "attachments/b.bin"]);
+  });
 });
 
 describe("withSqliteReportFiles", () => {

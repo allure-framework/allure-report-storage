@@ -84,7 +84,7 @@ export class SqliteFilesStore implements StaticFileStore {
     options?: StaticFileWriteOptions,
   ): Promise<void> {
     if (options?.contentLength !== undefined && options.contentLength > MAX_BLOB_BYTES) {
-      return this.fallback.put(reportId, relativePath, data, options);
+      return this.putInFallback(reportId, relativePath, data, options);
     }
 
     const bytes = await readAll(data);
@@ -94,7 +94,7 @@ export class SqliteFilesStore implements StaticFileStore {
     }
 
     if (bytes.byteLength > MAX_BLOB_BYTES) {
-      return this.fallback.put(reportId, relativePath, bytes, options);
+      return this.putInFallback(reportId, relativePath, bytes, options);
     }
 
     this.db
@@ -161,6 +161,18 @@ export class SqliteFilesStore implements StaticFileStore {
 
   close(): void {
     this.db.close();
+  }
+
+  // Reads prefer the database, so a row left from an earlier, smaller upload of the same path would hide the
+  // new file.
+  private async putInFallback(
+    reportId: string,
+    relativePath: string,
+    data: StaticFileData,
+    options?: StaticFileWriteOptions,
+  ): Promise<void> {
+    await this.fallback.put(reportId, relativePath, data, options);
+    this.db.prepare("DELETE FROM report_files WHERE report_id = ? AND path = ?").run(reportId, relativePath);
   }
 
   // Returns the pages freed by deleted reports to the filesystem, so the volume shrinks with retention.
