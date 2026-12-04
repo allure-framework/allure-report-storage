@@ -1224,6 +1224,65 @@ describe("reports API", () => {
     });
   });
 
+  it("stops a batch upload when the report is deleted during it", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-batch-delete-test-"));
+    const storedPaths: string[] = [];
+    let release!: () => void;
+    let firstPutStarted!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      firstPutStarted = resolve;
+    });
+
+    class GatedStore extends FsStore {
+      async put(...args: Parameters<FsStore["put"]>): Promise<void> {
+        storedPaths.push(args[1]);
+
+        if (storedPaths.length === 1) {
+          firstPutStarted();
+          await gate;
+        }
+
+        await super.put(...args);
+      }
+    }
+
+    try {
+      await withApp(
+        async ({ app }) => {
+          let response = await requestAuthorized(app, "/api/reports/deleted-batch", {
+            method: "PUT",
+            ...jsonBody({ repo: REPO, branch: "main", name: "Deleted batch" }),
+          });
+          expect(response.status).toBe(200);
+
+          const upload = requestAuthorized(app, "/api/reports/deleted-batch/upload", {
+            body: createBatchUploadFormData([
+              { filename: "index.html", file: "<html>batch</html>" },
+              { filename: "data/a.json", file: "{}" },
+              { filename: "data/b.json", file: "{}" },
+            ]),
+            method: "POST",
+          });
+
+          await started;
+          response = await requestAuthorized(app, "/api/report/deleted-batch/delete", { method: "POST" });
+          expect(response.status).toBe(200);
+          release();
+
+          response = await upload;
+          expect(response.status).toBe(404);
+          expect(storedPaths).toEqual(["index.html"]);
+        },
+        { fileStore: new GatedStore(path.join(tempDir, "files")) },
+      );
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("deletes report row before cleaning files on manual delete", async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-delete-fail-test-"));
 
