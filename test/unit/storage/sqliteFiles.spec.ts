@@ -52,6 +52,13 @@ describe("SqliteFilesStore", () => {
     expect(fs.existsSync(path.join(root, "files", "r1"))).toBe(false);
   });
 
+  it("does not fsync every uploaded file", () => {
+    const { store } = createStores();
+    const db = (store as unknown as { db: DatabaseSync }).db;
+
+    expect(db.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 1 });
+  });
+
   it("accepts every upload body type and checks the declared length", async () => {
     const { store } = createStores();
 

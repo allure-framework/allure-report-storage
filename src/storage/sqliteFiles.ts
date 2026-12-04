@@ -91,6 +91,9 @@ export class SqliteFilesStore implements StaticFileStore {
     // auto_vacuum only takes effect on a new database, before the first table exists.
     db.exec("PRAGMA auto_vacuum = INCREMENTAL");
     db.exec("PRAGMA journal_mode = WAL");
+    // FULL would fsync the WAL on the main thread for every uploaded file. NORMAL fsyncs at checkpoints only; in
+    // WAL mode it cannot corrupt the database, and a power loss can at most lose the last uploads.
+    db.exec("PRAGMA synchronous = NORMAL");
     db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     db.exec(`
       CREATE TABLE IF NOT EXISTS report_files (
