@@ -391,13 +391,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@aws-sdk/client-s3@npm:^3.1179.0":
-  version: 3.1179.0
-  resolution: "@aws-sdk/client-s3@npm:3.1179.0"
+"@aws-sdk/client-s3@npm:^3.1183.0":
+  version: 3.1183.0
+  resolution: "@aws-sdk/client-s3@npm:3.1183.0"
   dependencies:
     "@aws-sdk/checksums": "npm:^3.1002.7"
     "@aws-sdk/core": "npm:^3.981.2"
-    "@aws-sdk/credential-provider-node": "npm:^3.972.99"
+    "@aws-sdk/credential-provider-node": "npm:^3.972.100"
     "@aws-sdk/middleware-sdk-s3": "npm:^3.972.92"
     "@aws-sdk/signature-v4-multi-region": "npm:^3.996.52"
     "@aws-sdk/types": "npm:^3.975.1"
@@ -406,7 +406,7 @@ __metadata:
     "@smithy/node-http-handler": "npm:^4.14.2"
     "@smithy/types": "npm:^4.20.0"
     tslib: "npm:^2.6.2"
-  checksum: 10/93459e06f5d97783414e72ebd905b94cfc6a9fef1cd8e0bce0d3e72ea9882e204b579807ead9b7b153c0bfc4c362fe72aafa56a75e7b864dc75dd8efaebce942
+  checksum: 10/0a84dd617cc6e77096676e4f0db985d49c3e74938f49c8ff3623752865afd53b8ee7317500e7764a02da3694ea170b481a421c3349cdd7e1a632747020383fee
   languageName: node
   linkType: hard
 
@@ -489,7 +489,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@aws-sdk/credential-provider-node@npm:^3.972.99":
+"@aws-sdk/credential-provider-node@npm:^3.972.100":
   version: 3.972.100
   resolution: "@aws-sdk/credential-provider-node@npm:3.972.100"
   dependencies:
@@ -2008,7 +2008,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "allure-report-storage@workspace:."
   dependencies:
-    "@aws-sdk/client-s3": "npm:^3.1179.0"
+    "@aws-sdk/client-s3": "npm:^3.1183.0"
     "@hono/node-server": "npm:^2.1.3"
     "@types/node": "npm:^26.6.6"
     allure: "npm:^3.33.0"
