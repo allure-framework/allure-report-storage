@@ -16,10 +16,12 @@ import { resolveSerializedHistoryDataPoints } from "../../../src/utils/history.j
 const tempDirs: string[] = [];
 const openStores: SqliteFilesStore[] = [];
 
-const createStores = (): { root: string; fallback: FsStore; store: SqliteFilesStore } => {
+const createStores = (
+  options?: Parameters<typeof SqliteFilesStore.open>[2],
+): { root: string; fallback: FsStore; store: SqliteFilesStore } => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-sqlite-files-test-"));
   const fallback = new FsStore(path.join(root, "files"));
-  const store = SqliteFilesStore.open(path.join(root, "report-files.sqlite"), fallback);
+  const store = SqliteFilesStore.open(path.join(root, "report-files.sqlite"), fallback, options);
 
   tempDirs.push(root);
   openStores.push(store);
@@ -195,33 +197,46 @@ describe("SqliteFilesStore", () => {
   });
 
   it("reclaims the space of a large report in steps that let other callbacks run", async () => {
-    const { root, store } = createStores();
+    const { root, store } = createStores({ deleteBytesPerStep: 512 * 1024, vacuumPagesPerStep: 64 });
     const databasePath = path.join(root, "report-files.sqlite");
-    let longestGapMs = 0;
-    let last = performance.now();
-    let ticking = true;
-    const tick = () => {
-      const now = performance.now();
 
-      longestGapMs = Math.max(longestGapMs, now - last);
-      last = now;
-
-      if (ticking) {
-        setImmediate(tick);
-      }
-    };
-
-    for (let index = 0; index < 24; index += 1) {
-      await store.put("r1", `attachments/${index}.bin`, randomBytes(4 * 1024 * 1024));
+    for (let index = 0; index < 8; index += 1) {
+      await store.put("r1", `attachments/${index}.bin`, randomBytes(512 * 1024));
     }
 
-    last = performance.now();
-    setImmediate(tick);
-    await Promise.all([store.delete("r1"), store.deleteHistory("r1")]);
-    ticking = false;
+    const reader = new DatabaseSync(databasePath, { readOnly: true });
+    const rowCounts = new Set<number>();
+    // Only sampled once every row is gone: the vacuum of a concurrent deleteHistory also runs between delete steps.
+    const pageCountsAfterDelete = new Set<number>();
+    let sampling = true;
+    const sample = () => {
+      if (!sampling) {
+        return;
+      }
+
+      const rows = (reader.prepare("SELECT count(*) AS n FROM report_files").get() as { n: number }).n;
+
+      rowCounts.add(rows);
+
+      if (rows === 0) {
+        pageCountsAfterDelete.add((reader.prepare("PRAGMA page_count").get() as { page_count: number }).page_count);
+      }
+
+      setImmediate(sample);
+    };
+
+    try {
+      setImmediate(sample);
+      await Promise.all([store.delete("r1"), store.deleteHistory("r1")]);
+    } finally {
+      sampling = false;
+      reader.close();
+    }
 
     expect(fs.statSync(databasePath).size).toBeLessThan(256 * 1024);
-    expect(longestGapMs).toBeLessThan(60);
+    // A callback that ran mid-reclaim saw a partial delete and a partial vacuum, not only before and after.
+    expect(rowCounts.size).toBeGreaterThan(2);
+    expect(pageCountsAfterDelete.size).toBeGreaterThan(2);
   });
 
   it("logs a failed space reclaim instead of failing the delete", async () => {

@@ -77,12 +77,18 @@ export class SqliteFilesStore implements StaticFileStore {
     private readonly db: DatabaseSync,
     private readonly fallback: StaticFileStore,
     private readonly storeNewFiles: boolean,
+    private readonly deleteBytesPerStep: number,
+    private readonly vacuumPagesPerStep: number,
   ) {}
 
   static open(
     databasePath: string,
     fallback: StaticFileStore,
-    { storeNewFiles = true }: { storeNewFiles?: boolean } = {},
+    {
+      storeNewFiles = true,
+      deleteBytesPerStep = DELETE_BYTES_PER_STEP,
+      vacuumPagesPerStep = VACUUM_PAGES_PER_STEP,
+    }: { storeNewFiles?: boolean; deleteBytesPerStep?: number; vacuumPagesPerStep?: number } = {},
   ): SqliteFilesStore {
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
 
@@ -109,7 +115,7 @@ export class SqliteFilesStore implements StaticFileStore {
       );
     `);
 
-    return new SqliteFilesStore(db, fallback, storeNewFiles);
+    return new SqliteFilesStore(db, fallback, storeNewFiles, deleteBytesPerStep, vacuumPagesPerStep);
   }
 
   async put(
@@ -293,7 +299,7 @@ export class SqliteFilesStore implements StaticFileStore {
         ids.push(row.id);
         bytes += row.size;
 
-        if (bytes >= DELETE_BYTES_PER_STEP) {
+        if (bytes >= this.deleteBytesPerStep) {
           break;
         }
       }
@@ -338,7 +344,7 @@ export class SqliteFilesStore implements StaticFileStore {
       }
 
       freePages = remaining;
-      this.withoutBusyTimeout(() => this.db.exec(`PRAGMA incremental_vacuum(${VACUUM_PAGES_PER_STEP})`));
+      this.withoutBusyTimeout(() => this.db.exec(`PRAGMA incremental_vacuum(${this.vacuumPagesPerStep})`));
     }
 
     this.withoutBusyTimeout(() => this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)"));
