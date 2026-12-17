@@ -328,7 +328,7 @@ describe("withSqliteReportFiles", () => {
     tempDirs.push(root);
 
     expect(withSqliteReportFiles(fallback, path.join(root, "reports.sqlite"), () => undefined)).toBe(fallback);
-    expect(fs.existsSync(path.join(root, "reports-files.sqlite"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "reports.sqlite-files.sqlite"))).toBe(false);
   });
 
   it("keeps the database readable after the flag is turned off again", async () => {
@@ -410,7 +410,7 @@ describe("withSqliteReportFiles", () => {
     openStores.push(store);
 
     expect(store).toBeInstanceOf(SqliteFilesStore);
-    expect(fs.existsSync(path.join(root, "reports-files.sqlite"))).toBe(true);
+    expect(fs.existsSync(path.join(root, "reports.sqlite-files.sqlite"))).toBe(true);
   });
 
   it("never uses the reports database itself, with the flag off or on", () => {
@@ -444,7 +444,34 @@ describe("withSqliteReportFiles", () => {
     openStores.push(enabled);
 
     expect(tables(reportsDatabasePath)).toEqual(["reports"]);
-    expect(tables(path.join(root, "report-files-files.sqlite"))).toEqual(["report_files", "report_history"]);
+    expect(tables(path.join(root, "report-files.sqlite-files.sqlite"))).toEqual(["report_files", "report_history"]);
+  });
+
+  it("gives reports databases that differ only in extension their own files database", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-sqlite-flag-test-"));
+    const enabled = (name: string) => (name === "REPORT_FILES_STORE" ? "sqlite" : undefined);
+
+    tempDirs.push(root);
+
+    const first = withSqliteReportFiles(
+      new FsStore(path.join(root, "files-1")),
+      path.join(root, "reports.db"),
+      enabled,
+    ) as SqliteFilesStore;
+    const second = withSqliteReportFiles(
+      new FsStore(path.join(root, "files-2")),
+      path.join(root, "reports.sqlite"),
+      enabled,
+    ) as SqliteFilesStore;
+
+    openStores.push(first, second);
+    await first.put("r1", "index.html", new TextEncoder().encode("first"));
+    await first.putHistory("r1", new TextEncoder().encode("first point"));
+
+    expect(fs.existsSync(path.join(root, "reports.db-files.sqlite"))).toBe(true);
+    expect(fs.existsSync(path.join(root, "reports.sqlite-files.sqlite"))).toBe(true);
+    expect(await second.get("r1", "index.html")).toBeNull();
+    expect(await second.getHistory("r1")).toBeNull();
   });
 
   it("rejects an unknown value", () => {

@@ -419,16 +419,15 @@ export class SqliteFilesStore implements StaticFileStore {
 // unless a database from an earlier run with the flag exists: then it wraps the store without taking new files.
 // Returning the plain store would hide the history points kept in the database, and history cleanup deletes the
 // reports behind a missing history point, along with older ones on the same branch.
-// The database lives next to the reports database, so the two are backed up and lost together. Its name is derived
-// from the reports database's, so the two are never the same file.
+// The database lives next to the reports database, so the two are backed up and lost together. Its name is the
+// reports database's full name plus a suffix, so it is never that file, and two reports databases never share it.
 export const withSqliteReportFiles = (
   store: StaticFileStore,
   reportsDatabasePath: string,
   env: (name: string) => string | undefined = (name) => process.env[name],
 ): StaticFileStore => {
   const mode = (env("REPORT_FILES_STORE") ?? "").trim().toLowerCase();
-  const { dir, name } = path.parse(reportsDatabasePath);
-  const databasePath = path.join(dir, `${name}-files.sqlite`);
+  const databasePath = `${reportsDatabasePath}-files.sqlite`;
 
   if (mode === "" || mode === "default") {
     return fs.existsSync(databasePath) ? SqliteFilesStore.open(databasePath, store, { storeNewFiles: false }) : store;
