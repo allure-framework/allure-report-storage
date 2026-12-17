@@ -63,6 +63,7 @@ const toArrayBufferView = (data: Uint8Array): Uint8Array<ArrayBuffer> => new Uin
 interface PendingWrite {
   kind: "file" | "history";
   cancelled: boolean;
+  done?: Promise<void>;
 }
 
 export class SqliteFilesStore implements StaticFileStore {
@@ -121,43 +122,12 @@ export class SqliteFilesStore implements StaticFileStore {
     data: StaticFileData,
     options?: StaticFileWriteOptions,
   ): Promise<void> {
-    // A new draft can reuse the ID of a report whose files are still being deleted in steps; its files wait for that
-    // delete, which would otherwise remove them too.
-    const pendingDelete = this.pendingDeletes.get(reportId);
-
-    if (pendingDelete) {
-      await pendingDelete.catch(() => undefined);
-    }
-
-    // Multipart uploads arrive as a Blob without a contentLength; its size is known without reading it.
-    const declaredSize = options?.contentLength ?? (data instanceof Blob ? data.size : undefined);
-
-    if (!this.storeNewFiles || (declaredSize !== undefined && declaredSize > MAX_BLOB_BYTES)) {
-      return this.putInFallback(reportId, relativePath, data, options);
-    }
-
     const write = this.startWrite(reportId, "file");
 
+    write.done = this.writeFile(write, reportId, relativePath, data, options);
+
     try {
-      const bytes = await readAll(data);
-
-      if (options?.contentLength !== undefined && bytes.byteLength !== options.contentLength) {
-        throw new Error(`uploaded file size mismatch: expected ${options.contentLength}, received ${bytes.byteLength}`);
-      }
-
-      if (bytes.byteLength > MAX_BLOB_BYTES) {
-        return await this.putInFallback(reportId, relativePath, bytes, options);
-      }
-
-      const compressed = await gzip(bytes);
-
-      if (write.cancelled) {
-        return;
-      }
-
-      this.db
-        .prepare("INSERT OR REPLACE INTO report_files (report_id, path, size, data) VALUES (?, ?, ?, ?)")
-        .run(reportId, relativePath, bytes.byteLength, compressed);
+      await write.done;
     } finally {
       this.finishWrite(reportId, write);
     }
@@ -187,13 +157,30 @@ export class SqliteFilesStore implements StaticFileStore {
     return [...new Set([...rows.map((row) => row.path), ...(await this.fallback.list(reportId))])];
   }
 
+  // Waits for the writes it cancels and for an earlier delete of the same report, so no write lands after it and a
+  // write that waits for it also waits for every earlier delete.
   async delete(reportId: string): Promise<void> {
     this.cancelWrites(reportId, "file");
 
-    const deletion = Promise.all([
-      this.fallback.delete(reportId),
-      this.deleteFileRows(reportId).then(() => this.reclaimSpaceSoon()),
-    ]);
+    const earlier = [
+      this.pendingDeletes.get(reportId),
+      ...[...(this.pendingWrites.get(reportId) ?? [])]
+        .filter((write) => write.kind === "file")
+        .map((write) => write.done),
+    ];
+    const deletion = (async () => {
+      await Promise.allSettled(earlier);
+
+      const results = await Promise.allSettled([
+        this.fallback.delete(reportId),
+        this.deleteFileRows(reportId).then(() => this.reclaimSpaceSoon()),
+      ]);
+      const failure = results.find((result) => result.status === "rejected");
+
+      if (failure) {
+        throw failure.reason;
+      }
+    })();
 
     this.pendingDeletes.set(reportId, deletion);
 
@@ -255,6 +242,57 @@ export class SqliteFilesStore implements StaticFileStore {
 
   close(): void {
     this.db.close();
+  }
+
+  // A new draft can reuse the ID of a report whose files are still being deleted in steps; its files wait for that
+  // delete, which would otherwise remove them too.
+  private async writeFile(
+    write: PendingWrite,
+    reportId: string,
+    relativePath: string,
+    data: StaticFileData,
+    options?: StaticFileWriteOptions,
+  ): Promise<void> {
+    const pendingDelete = this.pendingDeletes.get(reportId);
+
+    if (pendingDelete) {
+      await pendingDelete.catch(() => undefined);
+    }
+
+    if (write.cancelled) {
+      return;
+    }
+
+    // Multipart uploads arrive as a Blob without a contentLength; its size is known without reading it.
+    const declaredSize = options?.contentLength ?? (data instanceof Blob ? data.size : undefined);
+
+    if (!this.storeNewFiles || (declaredSize !== undefined && declaredSize > MAX_BLOB_BYTES)) {
+      return this.putInFallback(reportId, relativePath, data, options);
+    }
+
+    const bytes = await readAll(data);
+
+    if (options?.contentLength !== undefined && bytes.byteLength !== options.contentLength) {
+      throw new Error(`uploaded file size mismatch: expected ${options.contentLength}, received ${bytes.byteLength}`);
+    }
+
+    if (write.cancelled) {
+      return;
+    }
+
+    if (bytes.byteLength > MAX_BLOB_BYTES) {
+      return this.putInFallback(reportId, relativePath, bytes, options);
+    }
+
+    const compressed = await gzip(bytes);
+
+    if (write.cancelled) {
+      return;
+    }
+
+    this.db
+      .prepare("INSERT OR REPLACE INTO report_files (report_id, path, size, data) VALUES (?, ?, ?, ?)")
+      .run(reportId, relativePath, bytes.byteLength, compressed);
   }
 
   // Reads prefer the database, so a row left from an earlier, smaller upload of the same path would hide the
