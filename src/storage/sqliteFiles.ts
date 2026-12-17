@@ -68,6 +68,7 @@ interface PendingWrite {
 export class SqliteFilesStore implements StaticFileStore {
   private pendingReclaim: Promise<void> | null = null;
   private readonly pendingWrites = new Map<string, Set<PendingWrite>>();
+  private readonly pendingDeletes = new Map<string, Promise<unknown>>();
 
   private constructor(
     private readonly db: DatabaseSync,
@@ -120,6 +121,14 @@ export class SqliteFilesStore implements StaticFileStore {
     data: StaticFileData,
     options?: StaticFileWriteOptions,
   ): Promise<void> {
+    // A new draft can reuse the ID of a report whose files are still being deleted in steps; its files wait for that
+    // delete, which would otherwise remove them too.
+    const pendingDelete = this.pendingDeletes.get(reportId);
+
+    if (pendingDelete) {
+      await pendingDelete.catch(() => undefined);
+    }
+
     // Multipart uploads arrive as a Blob without a contentLength; its size is known without reading it.
     const declaredSize = options?.contentLength ?? (data instanceof Blob ? data.size : undefined);
 
@@ -180,10 +189,21 @@ export class SqliteFilesStore implements StaticFileStore {
 
   async delete(reportId: string): Promise<void> {
     this.cancelWrites(reportId, "file");
-    await Promise.all([
+
+    const deletion = Promise.all([
       this.fallback.delete(reportId),
       this.deleteFileRows(reportId).then(() => this.reclaimSpaceSoon()),
     ]);
+
+    this.pendingDeletes.set(reportId, deletion);
+
+    try {
+      await deletion;
+    } finally {
+      if (this.pendingDeletes.get(reportId) === deletion) {
+        this.pendingDeletes.delete(reportId);
+      }
+    }
   }
 
   async putHistory(reportId: string, data: StaticFileData): Promise<void> {

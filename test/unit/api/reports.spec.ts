@@ -10,6 +10,7 @@ import { SqliteAccessTokenRepository } from "../../../src/repositories/sqlite/ac
 import { SqliteProjectRepository } from "../../../src/repositories/sqlite/projects.js";
 import { SqliteReportRepository } from "../../../src/repositories/sqlite/reports.js";
 import { FsStore } from "../../../src/storage/fs.js";
+import { SqliteFilesStore } from "../../../src/storage/sqliteFiles.js";
 import { decodeAccessToken } from "../../../src/utils/accessToken.js";
 import { historyFileName } from "../../../src/utils/path.js";
 import { formatReportCreatedAt } from "../../../src/utils/reports.js";
@@ -1279,6 +1280,66 @@ describe("reports API", () => {
         { fileStore: new GatedStore(path.join(tempDir, "files")) },
       );
     } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps files uploaded to a new draft that reuses the ID of a report still being deleted", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-reused-id-test-"));
+    // One file per delete step, so the delete is still running when the new draft uploads.
+    const fileStore = SqliteFilesStore.open(
+      path.join(tempDir, "files.sqlite"),
+      new FsStore(path.join(tempDir, "files")),
+      {
+        deleteBytesPerStep: 1,
+      },
+    );
+    const draft = () =>
+      requestAuthorized(app, "/api/reports/reused-id", {
+        method: "PUT",
+        ...jsonBody({ repo: REPO, branch: "main", name: "Reused ID" }),
+      });
+    let app!: TestApp;
+
+    try {
+      await withApp(
+        async (context) => {
+          app = context.app;
+          expect((await draft()).status).toBe(200);
+
+          for (let index = 0; index < 200; index += 1) {
+            await fileStore.put("reused-id", `data/${index}.json`, new TextEncoder().encode("{}"));
+          }
+
+          const deletion = requestAuthorized(app, "/api/report/reused-id/delete", { method: "POST" });
+
+          // Lets the delete remove the report row and start on its files.
+          await new Promise((resolve) => setImmediate(resolve));
+          expect((await draft()).status).toBe(200);
+
+          const upload = requestAuthorized(app, "/api/reports/reused-id/upload", {
+            body: createUploadFormData("index.html", "<html>new draft</html>"),
+            method: "POST",
+          });
+
+          expect((await deletion).status).toBe(200);
+          expect((await upload).status).toBe(200);
+
+          const response = await requestAuthorized(app, "/api/reports/reused-id/complete", {
+            method: "POST",
+            ...jsonBody({ historyPoint: {} }),
+          });
+          expect(response.status).toBe(200);
+
+          const page = await requestAuthorized(app, "/reused-id/index.html");
+          expect(page.status).toBe(200);
+          expect(await page.text()).toBe("<html>new draft</html>");
+          expect(await fileStore.list("reused-id")).toEqual(["index.html"]);
+        },
+        { fileStore },
+      );
+    } finally {
+      fileStore.close();
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
