@@ -31,8 +31,6 @@ const BUSY_TIMEOUT_MS = 5000;
 const DELETE_BYTES_PER_STEP = 8 * 1024 * 1024;
 const VACUUM_PAGES_PER_STEP = 1024;
 
-const DATABASE_FILE = "report-files.sqlite";
-
 // Compression runs on the libuv thread pool, so other requests are served while a large file is (de)compressed.
 const gzip = promisify(gzipCallback);
 const gunzip = promisify(gunzipCallback);
@@ -363,14 +361,16 @@ export class SqliteFilesStore implements StaticFileStore {
 // unless a database from an earlier run with the flag exists: then it wraps the store without taking new files.
 // Returning the plain store would hide the history points kept in the database, and history cleanup deletes the
 // reports behind a missing history point, along with older ones on the same branch.
-// The database lives next to the reports database, so the two are backed up and lost together.
+// The database lives next to the reports database, so the two are backed up and lost together. Its name is derived
+// from the reports database's, so the two are never the same file.
 export const withSqliteReportFiles = (
   store: StaticFileStore,
-  databaseDir: string,
+  reportsDatabasePath: string,
   env: (name: string) => string | undefined = (name) => process.env[name],
 ): StaticFileStore => {
   const mode = (env("REPORT_FILES_STORE") ?? "").trim().toLowerCase();
-  const databasePath = path.join(databaseDir, DATABASE_FILE);
+  const { dir, name } = path.parse(reportsDatabasePath);
+  const databasePath = path.join(dir, `${name}-files.sqlite`);
 
   if (mode === "" || mode === "default") {
     return fs.existsSync(databasePath) ? SqliteFilesStore.open(databasePath, store, { storeNewFiles: false }) : store;

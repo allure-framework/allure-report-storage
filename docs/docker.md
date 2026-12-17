@@ -91,10 +91,10 @@ A report consists of thousands of small JSON files. On a filesystem with 4 KB bl
 REPORT_FILES_STORE=sqlite
 ```
 
-- The database is `report-files.sqlite` in the same directory as the reports database (`DATABASE_PATH`, by default `<DATA_DIR>/reports.sqlite`), so back up and restore the two together.
+- The database is stored next to the reports database (`DATABASE_PATH`, by default `<DATA_DIR>/reports.sqlite`), with `-files` added to its name: `<DATA_DIR>/reports-files.sqlite` by default. Back up and restore the two together.
 - Shared assets and files larger than 8 MiB stay in the configured storage backend (file system or S3).
 - Reports published before the option was enabled stay readable from the storage backend, so no migration is needed.
-- Reports published while the option is enabled live only in the database. If you turn the option off again, the server keeps reading from the database as long as `report-files.sqlite` exists, and stores new reports in the storage backend. Once retention has removed those reports, stop the server and delete `report-files.sqlite` and its `-wal` and `-shm` files.
+- Reports published while the option is enabled live only in the database. If you turn the option off again, the server keeps reading from the database as long as that database exists, and stores new reports in the storage backend. Once retention has removed those reports, stop the server and delete the files database (`reports-files.sqlite` by default, never the reports database itself) and its `-wal` and `-shm` files.
 - Deleting a report runs an incremental vacuum, so freed space is returned to the volume.
 - Files are served decompressed; clients see no difference.
 

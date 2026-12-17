@@ -327,8 +327,8 @@ describe("withSqliteReportFiles", () => {
 
     tempDirs.push(root);
 
-    expect(withSqliteReportFiles(fallback, root, () => undefined)).toBe(fallback);
-    expect(fs.existsSync(path.join(root, "report-files.sqlite"))).toBe(false);
+    expect(withSqliteReportFiles(fallback, path.join(root, "reports.sqlite"), () => undefined)).toBe(fallback);
+    expect(fs.existsSync(path.join(root, "reports-files.sqlite"))).toBe(false);
   });
 
   it("keeps the database readable after the flag is turned off again", async () => {
@@ -344,7 +344,7 @@ describe("withSqliteReportFiles", () => {
     await fallback.putHistory("r1", point("r1"));
     await fallback.put("r1", "index.html", new TextEncoder().encode("r1"));
 
-    const enabled = withSqliteReportFiles(fallback, root, (name) =>
+    const enabled = withSqliteReportFiles(fallback, path.join(root, "reports.sqlite"), (name) =>
       name === "REPORT_FILES_STORE" ? "sqlite" : undefined,
     ) as SqliteFilesStore;
 
@@ -354,7 +354,11 @@ describe("withSqliteReportFiles", () => {
     enabled.close();
     openStores.splice(openStores.indexOf(enabled), 1);
 
-    const disabled = withSqliteReportFiles(fallback, root, () => undefined) as SqliteFilesStore;
+    const disabled = withSqliteReportFiles(
+      fallback,
+      path.join(root, "reports.sqlite"),
+      () => undefined,
+    ) as SqliteFilesStore;
 
     openStores.push(disabled);
     await disabled.putHistory("r3", point("r3"));
@@ -399,19 +403,53 @@ describe("withSqliteReportFiles", () => {
 
     tempDirs.push(root);
 
-    const store = withSqliteReportFiles(fallback, root, (name) =>
+    const store = withSqliteReportFiles(fallback, path.join(root, "reports.sqlite"), (name) =>
       name === "REPORT_FILES_STORE" ? "sqlite" : undefined,
     ) as SqliteFilesStore;
 
     openStores.push(store);
 
     expect(store).toBeInstanceOf(SqliteFilesStore);
-    expect(fs.existsSync(path.join(root, "report-files.sqlite"))).toBe(true);
+    expect(fs.existsSync(path.join(root, "reports-files.sqlite"))).toBe(true);
+  });
+
+  it("never uses the reports database itself, with the flag off or on", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-sqlite-flag-test-"));
+    const fallback = new FsStore(path.join(root, "files"));
+    const reportsDatabasePath = path.join(root, "report-files.sqlite");
+    const tables = (databasePath: string) => {
+      const db = new DatabaseSync(databasePath);
+
+      try {
+        return (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(
+          (row) => row.name,
+        );
+      } finally {
+        db.close();
+      }
+    };
+
+    tempDirs.push(root);
+    const reportsDatabase = new DatabaseSync(reportsDatabasePath);
+
+    reportsDatabase.exec("CREATE TABLE reports (id TEXT)");
+    reportsDatabase.close();
+
+    expect(withSqliteReportFiles(fallback, reportsDatabasePath, () => undefined)).toBe(fallback);
+
+    const enabled = withSqliteReportFiles(fallback, reportsDatabasePath, (name) =>
+      name === "REPORT_FILES_STORE" ? "sqlite" : undefined,
+    ) as SqliteFilesStore;
+
+    openStores.push(enabled);
+
+    expect(tables(reportsDatabasePath)).toEqual(["reports"]);
+    expect(tables(path.join(root, "report-files-files.sqlite"))).toEqual(["report_files", "report_history"]);
   });
 
   it("rejects an unknown value", () => {
     expect(() =>
-      withSqliteReportFiles(new FsStore(os.tmpdir()), os.tmpdir(), (name) =>
+      withSqliteReportFiles(new FsStore(os.tmpdir()), path.join(os.tmpdir(), "reports.sqlite"), (name) =>
         name === "REPORT_FILES_STORE" ? "postgres" : undefined,
       ),
     ).toThrow("Unsupported REPORT_FILES_STORE value");
