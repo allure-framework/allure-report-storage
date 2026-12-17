@@ -494,7 +494,12 @@ export const createHttpApp = <Bindings extends object = Record<string, never>>(
       return c.json({ error: "completed report is immutable" }, 409);
     }
 
-    for (const item of parsed.items) {
+    for (const [index, item] of parsed.items.entries()) {
+      // The report can be deleted while earlier items upload; later items would then be stored for no report.
+      if (index > 0 && !(await reportsRepository.findById(report.id))) {
+        return c.json({ error: "report not found" }, 404);
+      }
+
       await fileStore.put(report.id, item.path, item.file);
     }
 

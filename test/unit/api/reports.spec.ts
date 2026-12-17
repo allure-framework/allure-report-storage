@@ -10,6 +10,7 @@ import { SqliteAccessTokenRepository } from "../../../src/repositories/sqlite/ac
 import { SqliteProjectRepository } from "../../../src/repositories/sqlite/projects.js";
 import { SqliteReportRepository } from "../../../src/repositories/sqlite/reports.js";
 import { FsStore } from "../../../src/storage/fs.js";
+import { SqliteFilesStore } from "../../../src/storage/sqliteFiles.js";
 import { decodeAccessToken } from "../../../src/utils/accessToken.js";
 import { historyFileName } from "../../../src/utils/path.js";
 import { formatReportCreatedAt } from "../../../src/utils/reports.js";
@@ -1221,6 +1222,286 @@ describe("reports API", () => {
       response = await requestAuthorized(app, "/api/report/delete-me/delete", { method: "POST" });
       expect(response.status).toBe(404);
       expect((await readJson(response)).error).toBe("report not found");
+    });
+  });
+
+  it("stops a batch upload when the report is deleted during it", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-batch-delete-test-"));
+    const storedPaths: string[] = [];
+    let release!: () => void;
+    let firstPutStarted!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      firstPutStarted = resolve;
+    });
+
+    class GatedStore extends FsStore {
+      async put(...args: Parameters<FsStore["put"]>): Promise<void> {
+        storedPaths.push(args[1]);
+
+        if (storedPaths.length === 1) {
+          firstPutStarted();
+          await gate;
+        }
+
+        await super.put(...args);
+      }
+    }
+
+    try {
+      await withApp(
+        async ({ app }) => {
+          let response = await requestAuthorized(app, "/api/reports/deleted-batch", {
+            method: "PUT",
+            ...jsonBody({ repo: REPO, branch: "main", name: "Deleted batch" }),
+          });
+          expect(response.status).toBe(200);
+
+          const upload = requestAuthorized(app, "/api/reports/deleted-batch/upload", {
+            body: createBatchUploadFormData([
+              { filename: "index.html", file: "<html>batch</html>" },
+              { filename: "data/a.json", file: "{}" },
+              { filename: "data/b.json", file: "{}" },
+            ]),
+            method: "POST",
+          });
+
+          await started;
+          response = await requestAuthorized(app, "/api/report/deleted-batch/delete", { method: "POST" });
+          expect(response.status).toBe(200);
+          release();
+
+          response = await upload;
+          expect(response.status).toBe(404);
+          expect(storedPaths).toEqual(["index.html"]);
+        },
+        { fileStore: new GatedStore(path.join(tempDir, "files")) },
+      );
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  describe("reusing the ID of a report that is still being deleted", () => {
+    const REUSED = "reused-id";
+    const LARGE = Buffer.alloc(8 * 1024 * 1024 + 1, 1);
+
+    // A file store whose first delete or put can be held until release(), or whose first delete fails.
+    class ControlledStore extends FsStore {
+      holdDelete = false;
+      holdPut = false;
+      failDelete = false;
+      private gate = Promise.withResolvers<void>();
+      private reached = Promise.withResolvers<void>();
+
+      held = () => this.reached.promise;
+      release = () => this.gate.resolve();
+
+      async delete(reportId: string): Promise<void> {
+        if (this.failDelete) {
+          this.failDelete = false;
+          throw new Error("file delete failed");
+        }
+
+        if (this.holdDelete) {
+          this.holdDelete = false;
+          this.reached.resolve();
+          await this.gate.promise;
+        }
+
+        await super.delete(reportId);
+      }
+
+      async put(...args: Parameters<FsStore["put"]>): Promise<void> {
+        if (this.holdPut) {
+          this.holdPut = false;
+          this.reached.resolve();
+          await this.gate.promise;
+        }
+
+        await super.put(...args);
+      }
+    }
+
+    const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    // The old report holds 200 rows and the store deletes one row per step, so its delete takes many event-loop turns.
+    const withReusedId = async (
+      run: (helpers: {
+        draft: () => Promise<Response>;
+        upload: (filename: string, file: Buffer | string) => Promise<Response>;
+        remove: () => Promise<Response>;
+        complete: () => Promise<Response>;
+        files: () => Promise<string[]>;
+        page: () => Promise<Response>;
+        fallback: ControlledStore;
+      }) => Promise<void>,
+    ) => {
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "report-storage-reused-id-test-"));
+      const fallback = new ControlledStore(path.join(tempDir, "files"));
+      const fileStore = SqliteFilesStore.open(path.join(tempDir, "files.sqlite"), fallback, { deleteBytesPerStep: 1 });
+
+      try {
+        await withApp(
+          async ({ app }) => {
+            const draft = () =>
+              requestAuthorized(app, `/api/reports/${REUSED}`, {
+                method: "PUT",
+                ...jsonBody({ repo: REPO, branch: "main", name: "Reused ID" }),
+              });
+
+            expect((await draft()).status).toBe(200);
+
+            for (let index = 0; index < 200; index += 1) {
+              await fileStore.put(REUSED, `data/${index}.json`, new TextEncoder().encode("{}"));
+            }
+
+            await run({
+              draft,
+              upload: (filename, file) =>
+                requestAuthorized(app, `/api/reports/${REUSED}/upload`, {
+                  body: createUploadFormData(filename, file),
+                  method: "POST",
+                }),
+              remove: () => requestAuthorized(app, `/api/report/${REUSED}/delete`, { method: "POST" }),
+              complete: () =>
+                requestAuthorized(app, `/api/reports/${REUSED}/complete`, {
+                  method: "POST",
+                  ...jsonBody({ historyPoint: {} }),
+                }),
+              files: () => fileStore.list(REUSED),
+              page: () => requestAuthorized(app, `/${REUSED}/index.html`),
+              fallback,
+            });
+          },
+          { fileStore },
+        );
+      } finally {
+        fileStore.close();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    };
+
+    it("keeps a file uploaded to the new draft while the delete runs", async () => {
+      await withReusedId(async ({ draft, upload, remove, complete, files, page }) => {
+        const deletion = remove();
+
+        // Lets the delete remove the report row and start on its files.
+        await tick();
+        expect((await draft()).status).toBe(200);
+
+        const uploaded = upload("index.html", "<html>new draft</html>");
+
+        expect((await deletion).status).toBe(200);
+        expect((await uploaded).status).toBe(200);
+        expect((await complete()).status).toBe(200);
+
+        const response = await page();
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe("<html>new draft</html>");
+        expect(await files()).toEqual(["index.html"]);
+      });
+    });
+
+    it("keeps the file when the file store's delete fails while database rows are still being deleted", async () => {
+      await withReusedId(async ({ draft, upload, remove, complete, files, page, fallback }) => {
+        fallback.failDelete = true;
+
+        const deletion = remove();
+
+        await tick();
+        expect((await draft()).status).toBe(200);
+
+        const uploaded = upload("index.html", "<html>new draft</html>");
+
+        expect((await deletion).status).toBe(500);
+        expect((await uploaded).status).toBe(200);
+        expect((await complete()).status).toBe(200);
+
+        const response = await page();
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe("<html>new draft</html>");
+        expect(await files()).toEqual(["index.html"]);
+      });
+    });
+
+    it("drops an upload that waits for the first delete when its own draft is deleted too", async () => {
+      await withReusedId(async ({ draft, upload, remove, files, page, fallback }) => {
+        fallback.holdDelete = true;
+
+        const firstDeletion = remove();
+
+        await fallback.held();
+        expect((await draft()).status).toBe(200);
+
+        const waitingUpload = upload("index.html", "<html>second draft</html>");
+
+        // Lets the upload reach the store, where it waits for the first delete.
+        await tick(50);
+
+        const secondDeletion = remove();
+
+        await tick(50);
+        fallback.release();
+
+        expect((await firstDeletion).status).toBe(200);
+        expect((await secondDeletion).status).toBe(200);
+        expect((await waitingUpload).status).toBe(200);
+        expect((await draft()).status).toBe(200);
+        expect(await files()).toEqual([]);
+        expect((await page()).status).toBe(404);
+      });
+    });
+
+    it("keeps an upload that waits for a quick second delete until the slow first delete has finished", async () => {
+      await withReusedId(async ({ draft, upload, remove, complete, files, fallback }) => {
+        fallback.holdDelete = true;
+
+        const firstDeletion = remove();
+
+        await fallback.held();
+        expect((await draft()).status).toBe(200);
+
+        // The second draft has no files, so its delete has nothing of its own to wait for.
+        const secondDeletion = remove();
+
+        await tick(50);
+        expect((await draft()).status).toBe(200);
+
+        // Above 8 MiB, so it goes to the file store that the first delete clears once released.
+        const uploaded = upload("attachments/large.bin", LARGE);
+
+        await tick(50);
+        fallback.release();
+
+        expect((await firstDeletion).status).toBe(200);
+        expect((await secondDeletion).status).toBe(200);
+        expect((await uploaded).status).toBe(200);
+        expect((await complete()).status).toBe(200);
+        expect(await files()).toEqual(["attachments/large.bin"]);
+      });
+    });
+
+    it("waits for a large upload in progress and then deletes it with its report", async () => {
+      await withReusedId(async ({ draft, upload, remove, files, fallback }) => {
+        fallback.holdPut = true;
+
+        const uploaded = upload("attachments/large.bin", LARGE);
+
+        await fallback.held();
+
+        const deletion = remove();
+
+        await tick(50);
+        fallback.release();
+
+        expect((await uploaded).status).toBe(200);
+        expect((await deletion).status).toBe(200);
+        expect((await draft()).status).toBe(200);
+        expect(await files()).toEqual([]);
+      });
     });
   });
 
