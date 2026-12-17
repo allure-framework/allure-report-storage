@@ -89,14 +89,12 @@ A report consists of thousands of small JSON files. On a filesystem with 4 KB bl
 
 ```bash
 REPORT_FILES_STORE=sqlite
-REPORT_FILES_DATABASE_PATH=/data/report-files.sqlite
 ```
 
-- `REPORT_FILES_DATABASE_PATH`: optional, defaults to `<DATA_DIR>/report-files.sqlite`.
+- The database is `report-files.sqlite` in the same directory as the reports database (`DATABASE_PATH`, by default `<DATA_DIR>/reports.sqlite`), so back up and restore the two together.
 - Shared assets and files larger than 8 MiB stay in the configured storage backend (file system or S3).
 - Reports published before the option was enabled stay readable from the storage backend, so no migration is needed.
-- Reports published while the option is enabled live only in the database. If you turn the option off again, the server keeps reading from the database and stores new reports in the storage backend. It remembers where the database is in a `.report-files-database` file next to the reports database (`DATABASE_PATH`, by default `<DATA_DIR>/reports.sqlite`), so this also works after removing `REPORT_FILES_DATABASE_PATH`.
-- If that database goes missing, or `REPORT_FILES_DATABASE_PATH` is changed to point somewhere else, the server refuses to start, with or without the option, because history cleanup would delete the reports stored in it. To move the database, stop the server, move the file and its `-wal` file, and update `REPORT_FILES_DATABASE_PATH` and the `.report-files-database` file. Once retention has removed those reports, stop the server and delete the database file, its `-wal` and `-shm` files, and the `.report-files-database` file.
+- Reports published while the option is enabled live only in the database. If you turn the option off again, the server keeps reading from the database as long as `report-files.sqlite` exists, and stores new reports in the storage backend. Once retention has removed those reports, stop the server and delete `report-files.sqlite` and its `-wal` and `-shm` files.
 - Deleting a report runs an incremental vacuum, so freed space is returned to the volume.
 - Files are served decompressed; clients see no difference.
 

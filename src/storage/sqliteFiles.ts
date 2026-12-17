@@ -31,9 +31,7 @@ const BUSY_TIMEOUT_MS = 5000;
 const DELETE_BYTES_PER_STEP = 8 * 1024 * 1024;
 const VACUUM_PAGES_PER_STEP = 1024;
 
-// Remembers where the database is, so it is still found after REPORT_FILES_STORE and REPORT_FILES_DATABASE_PATH
-// are both removed.
-const DATABASE_PATH_MARKER = ".report-files-database";
+const DATABASE_FILE = "report-files.sqlite";
 
 // Compression runs on the libuv thread pool, so other requests are served while a large file is (de)compressed.
 const gzip = promisify(gzipCallback);
@@ -361,69 +359,26 @@ export class SqliteFilesStore implements StaticFileStore {
   }
 }
 
-const missingDatabaseError = (databasePath: string, markerPath: string): Error =>
-  new Error(
-    `The report files database ${databasePath} is missing. ` +
-      "Restore it: without it, history cleanup deletes the reports whose files it held. " +
-      `If those reports are gone, delete ${markerPath} and unset REPORT_FILES_DATABASE_PATH.`,
-  );
-
 // Wraps the configured store when REPORT_FILES_STORE=sqlite. Without the flag it returns the store unchanged,
 // unless a database from an earlier run with the flag exists: then it wraps the store without taking new files.
 // Returning the plain store would hide the history points kept in the database, and history cleanup deletes the
-// reports behind a missing history point, along with older ones on the same branch. For the same reason it
-// refuses to start, with or without the flag, when the database an earlier run used has gone missing or the flag
-// points at a different one.
-// markerDir should be where the reports database lives: the marker has to survive restarts exactly as long as the
-// report records it protects.
+// reports behind a missing history point, along with older ones on the same branch.
+// The database lives next to the reports database, so the two are backed up and lost together.
 export const withSqliteReportFiles = (
   store: StaticFileStore,
-  { dataDir, markerDir = dataDir }: { dataDir: string; markerDir?: string },
+  databaseDir: string,
   env: (name: string) => string | undefined = (name) => process.env[name],
 ): StaticFileStore => {
   const mode = (env("REPORT_FILES_STORE") ?? "").trim().toLowerCase();
-  const configuredPath = env("REPORT_FILES_DATABASE_PATH")?.trim() || undefined;
-  const defaultPath = path.join(dataDir, "report-files.sqlite");
-  const markerPath = path.join(markerDir, DATABASE_PATH_MARKER);
-  const rememberedPath = fs.existsSync(markerPath)
-    ? fs.readFileSync(markerPath, "utf8").trim() || undefined
-    : undefined;
+  const databasePath = path.join(databaseDir, DATABASE_FILE);
 
   if (mode === "" || mode === "default") {
-    const databasePath = rememberedPath ?? configuredPath ?? defaultPath;
-
-    if (fs.existsSync(databasePath)) {
-      return SqliteFilesStore.open(databasePath, store, { storeNewFiles: false });
-    }
-
-    if (rememberedPath !== undefined) {
-      throw missingDatabaseError(databasePath, markerPath);
-    }
-
-    return store;
+    return fs.existsSync(databasePath) ? SqliteFilesStore.open(databasePath, store, { storeNewFiles: false }) : store;
   }
 
   if (mode !== "sqlite") {
     throw new Error(`Unsupported REPORT_FILES_STORE value: ${mode} (use sqlite, or leave it unset)`);
   }
 
-  const databasePath = configuredPath ?? defaultPath;
-
-  if (rememberedPath !== undefined && rememberedPath !== path.resolve(databasePath)) {
-    throw new Error(
-      `REPORT_FILES_DATABASE_PATH points to ${databasePath}, but an earlier run stored reports in ${rememberedPath}. ` +
-        "Move that database to the new path, or set REPORT_FILES_DATABASE_PATH back to it.",
-    );
-  }
-
-  if (rememberedPath !== undefined && !fs.existsSync(rememberedPath)) {
-    throw missingDatabaseError(rememberedPath, markerPath);
-  }
-
-  const sqliteStore = SqliteFilesStore.open(databasePath, store);
-
-  fs.mkdirSync(markerDir, { recursive: true });
-  fs.writeFileSync(markerPath, path.resolve(databasePath));
-
-  return sqliteStore;
+  return SqliteFilesStore.open(databasePath, store);
 };
