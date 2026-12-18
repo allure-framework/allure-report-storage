@@ -19,12 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24.x"
-          cache: "yarn"
-      - name: Enable Corepack
-        run: corepack enable
+      - uses: ./.github/actions/setup-node
       - name: Install dependencies
         run: yarn install --immutable --check-cache
       - name: Run lint
@@ -35,12 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24.x"
-          cache: "yarn"
-      - name: Enable Corepack
-        run: corepack enable
+      - uses: ./.github/actions/setup-node
       - name: Install dependencies
         run: yarn install --immutable --check-cache
       - name: Build project
@@ -56,12 +46,7 @@ jobs:
       ALLURE_ENDPOINT: ${{ secrets.ALLURE_ENDPOINT }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24.x"
-          cache: "yarn"
-      - name: Enable Corepack
-        run: corepack enable
+      - uses: ./.github/actions/setup-node
       - name: Install dependencies
         run: yarn install --immutable --check-cache
       - name: Run unit tests

@@ -1,6 +1,8 @@
-FROM node:22-alpine
+FROM node:26.15.1-alpine
 
 WORKDIR /app
+
+ENV PATH="/opt/corepack/bin:${PATH}"
 
 COPY package.json yarn.lock .yarnrc.yml ./
 COPY .yarn/releases ./.yarn/releases
@@ -9,7 +11,7 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY README.md ./README.md
 
-RUN corepack enable \
+RUN sh ./scripts/setup-corepack.sh /opt/corepack \
     && yarn config set supportedArchitectures.os --json '["current"]' \
     && yarn config set supportedArchitectures.cpu --json '["current"]' \
     && yarn config set supportedArchitectures.libc --json '["current"]' \

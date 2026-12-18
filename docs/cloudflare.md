@@ -12,6 +12,7 @@ Use Allure Report Storage as a Cloudflare Worker.
 
 ## Requirements
 
+- The Node.js version in [`.nvmrc`](../.nvmrc) and [Corepack](https://github.com/nodejs/corepack#how-to-install) for running Wrangler locally
 - Cloudflare account with a D1 database and an R2 bucket
 - `wrangler.toml` updated with your D1 `database_id`
 - The R2 bucket name must match `bucket_name` in `wrangler.toml` (`allure-report-storage`) or be updated there
