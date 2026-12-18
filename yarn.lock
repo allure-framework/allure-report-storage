@@ -1879,12 +1879,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@types/node@npm:^26.6.6":
-  version: 26.6.6
-  resolution: "@types/node@npm:26.6.6"
+"@types/node@npm:^26.6.12":
+  version: 26.6.12
+  resolution: "@types/node@npm:26.6.12"
   dependencies:
     undici-types: "npm:~8.9.0"
-  checksum: 10/07c6c6fc1f5cc89c700ac9ebcebd42b000fef234bf0b80e9461a8f077105f15faf16df95b83745e0c0e37338d1fbc28cb402ef27b5787fd7a57b492c926ff7ae
+  checksum: 10/118a36a9f5d69ca8b2d4e7ced7ea3c79d283f6be064da4775235c7bc0917cb44257be1d4e75811da494a7434e52a7c687a0c1513b01ddd4197385e2ce1f40fe2
   languageName: node
   linkType: hard
 
@@ -2061,7 +2061,7 @@ __metadata:
   dependencies:
     "@aws-sdk/client-s3": "npm:^3.1179.0"
     "@hono/node-server": "npm:^2.1.12"
-    "@types/node": "npm:^26.6.6"
+    "@types/node": "npm:^26.6.12"
     allure: "npm:^3.33.0"
     allure-vitest: "npm:^3.15.0"
     hono: "npm:4.13.23"
