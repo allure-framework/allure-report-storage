@@ -28,12 +28,7 @@ jobs:
         run: |
           git config --global user.name '${{ vars.ALLURE_CI_APP_SLUG }}[bot]'
           git config --global user.email '${{ vars.ALLURE_CI_APP_USER_ID }}+${{ vars.ALLURE_CI_APP_SLUG }}[bot]@users.noreply.github.com'
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: "yarn"
-      - name: Enable Corepack
-        run: corepack enable
+      - uses: ./.github/actions/setup-node
       - name: Install dependencies
         run: yarn install --immutable --check-cache
       - name: Set release version
