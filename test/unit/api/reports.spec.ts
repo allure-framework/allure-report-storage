@@ -1861,6 +1861,135 @@ describe("reports API", () => {
     });
   });
 
+  it("keeps the report tree error page when repo is missing", async () => {
+    await withApp(async ({ app }) => {
+      const response = await app.request("/reports/tree");
+
+      expect(response.status).toBe(400);
+      expect(await response.text()).toBe(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>repo is required</title></head><body style='background:#f1f5f7ff;font-family:"JetBrainsMonoVF", ui-monospace, monospace;color:#010a18d4;'>repo is required</body></html>`,
+      );
+    });
+  });
+
+  it("redirects the latest report URL to the newest completed report of the main branch", async () => {
+    await withApp(async ({ app }) => {
+      await publishHistoryPoint(app, "latest-main-b", "main", "main-older");
+      await publishHistoryPoint(app, "latest-main-a", "main", "main-newer");
+      await publishHistoryPoint(app, "latest-feature-1", "feature/x", "feature-1");
+
+      const response = await app.request(`/reports/latest?repo=${encodeURIComponent(REPO)}`);
+
+      expect(response.status).toBe(302);
+      expect(response.headers.get("location")).toBe("/latest-main-a");
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    });
+  });
+
+  it("ignores a draft report for the latest report URL", async () => {
+    await withApp(async ({ app }) => {
+      const draft = await requestAuthorized(app, "/api/reports/latest-draft-1", {
+        method: "PUT",
+        ...jsonBody({ repo: REPO, branch: "drafts", name: "draft" }),
+      });
+
+      expect(draft.status).toBe(200);
+
+      const response = await app.request(`/reports/latest?repo=${encodeURIComponent(REPO)}&branch=drafts`);
+
+      expect(response.status).toBe(404);
+      expect(response.headers.get("location")).toBeNull();
+    });
+  });
+
+  it("redirects the latest report URL to the requested branch", async () => {
+    await withApp(async ({ app }) => {
+      await publishHistoryPoint(app, "latest-feature-1", "feature/x", "feature-1");
+      await publishHistoryPoint(app, "latest-main-1", "main", "main-1");
+
+      const response = await app.request(
+        `/reports/latest?repo=${encodeURIComponent(REPO)}&branch=${encodeURIComponent("feature/x")}`,
+      );
+
+      expect(response.status).toBe(302);
+      expect(response.headers.get("location")).toBe("/latest-feature-1");
+    });
+  });
+
+  it("uses the main branch of the project, or the configured one, for the latest report URL", async () => {
+    await withApp(
+      async ({ app }) => {
+        await publishHistoryPoint(app, "latest-develop-1", "develop", "develop-1");
+        await publishHistoryPoint(app, "latest-trunk-1", "trunk", "trunk-1");
+
+        let response = await app.request(`/reports/latest?repo=${encodeURIComponent(REPO)}`);
+
+        expect(response.headers.get("location")).toBe("/latest-develop-1");
+
+        response = await requestBootstrap(app, "/api/projects/main-branch", {
+          method: "POST",
+          ...jsonBody({ mainBranch: "trunk", repo: REPO }),
+        });
+
+        expect(response.status).toBe(200);
+
+        response = await app.request(`/reports/latest?repo=${encodeURIComponent(REPO)}`);
+
+        expect(response.headers.get("location")).toBe("/latest-trunk-1");
+      },
+      { mainBranch: "develop" },
+    );
+  });
+
+  it("answers 404 for the latest report URL without falling back to another branch", async () => {
+    await withApp(async ({ app }) => {
+      await publishHistoryPoint(app, "latest-feature-1", "feature", "feature-1");
+
+      let response = await app.request(`/reports/latest?repo=${encodeURIComponent(REPO)}`);
+
+      expect(response.status).toBe(404);
+      expect(response.headers.get("content-type")).toMatch(/^text\/html\b/);
+      expect(response.headers.get("location")).toBeNull();
+      expect(response.headers.get("cache-control")).toBe("no-store");
+
+      const html = await response.text();
+
+      expect(html).toContain("No completed reports for branch &quot;main&quot;");
+      expect(html).toContain(`<a href="/reports/tree?repo=${encodeURIComponent(REPO)}">See all reports</a>`);
+
+      response = await app.request(`/reports/latest?repo=${encodeURIComponent(OTHER_REPO)}&branch=feature`);
+
+      expect(response.status).toBe(404);
+    });
+  });
+
+  it("escapes the repository and the branch on the latest report URL 404 page", async () => {
+    await withApp(async ({ app }) => {
+      const dangerous = '"><img src=x onerror=alert(1)>';
+      const response = await app.request(
+        `/reports/latest?repo=${encodeURIComponent(dangerous)}&branch=${encodeURIComponent(dangerous)}`,
+      );
+
+      expect(response.status).toBe(404);
+
+      const html = await response.text();
+
+      expect(html).not.toContain("<img");
+      expect(html).toContain("&lt;img");
+    });
+  });
+
+  it("requires repo for the latest report URL", async () => {
+    await withApp(async ({ app }) => {
+      for (const url of ["/reports/latest", "/reports/latest?repo=%20"]) {
+        const response = await app.request(url);
+
+        expect(response.status).toBe(400);
+        expect(await response.text()).toContain("repo is required");
+      }
+    });
+  });
+
   it("encodes plugin entrypoint redirects", async () => {
     await withApp(async ({ app }) => {
       const dangerousPlugin = 'x"><img src=x onerror=alert(1)>';

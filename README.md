@@ -119,6 +119,22 @@ The optional `limit` parameter controls how many repositories are returned and m
 
 Repositories and branches without a completed report are omitted. If two reports have the same completion time, the lexicographically greater report ID is considered the latest.
 
+### Latest report URL
+
+Open the latest completed report of a branch with a link that stays the same, so it can be bookmarked or shared:
+
+```text
+http://localhost:3000/reports/latest?repo=repo_name&branch=branch_name
+```
+
+The link redirects to the report and opens it the same way as a link on the report tree page (`/reports/tree?repo=repo_name`). Like that page, it does not require an access token.
+
+The optional `branch` parameter defaults to the [main branch](#main-branch-selection) of the repository, or to the `MAIN_BRANCH` env variable when no main branch is selected. If the branch has no completed reports, the link responds with `404` and does not fall back to another branch.
+
+Values with special characters, such as `#`, `&` or `+`, must be URL-encoded.
+
+Browsers keep the URL fragment across the redirect, so the link can point to a section of the report.
+
 ### Report retention
 
 Automated report retention can delete old reports to reduce disk or storage costs. It is disabled by default and enabled only when at least one retention age or count env var is set:

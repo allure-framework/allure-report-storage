@@ -142,6 +142,13 @@ export const buildReportFileUrl = (reportId: string, ...segments: string[]): str
 
 export const createReportId = (): string => crypto.randomUUID();
 
+export const renderMessagePage = (input: { message: string; link?: { href: string; label: string } }): string => {
+  const message = escapeHtml(input.message);
+  const link = input.link ? ` <a href="${escapeHtml(input.link.href)}">${escapeHtml(input.link.label)}</a>` : "";
+
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${message}</title></head><body style='background:#f1f5f7ff;font-family:"JetBrainsMonoVF", ui-monospace, monospace;color:#010a18d4;'>${message}${link}</body></html>`;
+};
+
 export const renderReportsTreePage = (input: { mainBranch: string; repo: string; reports: Report[] }): string => {
   const groupedReports = groupReportsByBranch(input.reports);
   const mainBranchReports = groupedReports.get(input.mainBranch) ?? [];
