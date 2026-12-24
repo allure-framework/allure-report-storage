@@ -518,4 +518,49 @@ describe("reports API e2e", () => {
     expect(response.headers.get("content-type")).toBe("image/png");
     expect(Buffer.from(await response.arrayBuffer())).toEqual(pngBytes);
   });
+
+  it("opens the latest report through the stable URL", async () => {
+    const publish = async (reportId: string): Promise<void> => {
+      let response = await harness.request(`/api/reports/${reportId}`, {
+        body: JSON.stringify({ repo: REPO, branch: "main", name: reportId }),
+        headers: { "content-type": "application/json" },
+        method: "PUT",
+      });
+      expect(response.status).toBe(200);
+
+      response = await harness.request(`/api/reports/${reportId}/upload`, {
+        body: createUploadFormData("index.html", `<html>${reportId}</html>`),
+        method: "POST",
+      });
+      expect(response.status).toBe(200);
+
+      response = await harness.request(`/api/reports/${reportId}/complete`, {
+        body: JSON.stringify({ historyPoint: { reportId } }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      });
+      expect(response.status).toBe(200);
+
+      await pauseForHistoryOrdering();
+    };
+
+    await publish("latest-e2e-001");
+    await publish("latest-e2e-002");
+
+    const latestUrl = `/reports/latest?repo=${encodeURIComponent(REPO)}`;
+    let response = await harness.request(latestUrl, { token: null });
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe("/latest-e2e-002");
+
+    response = await harness.request(latestUrl, { redirect: "follow", token: null });
+
+    expect(response.status).toBe(200);
+    expect(new URL(response.url).pathname).toBe("/latest-e2e-002/index.html");
+    expect(await response.text()).toBe("<html>latest-e2e-002</html>");
+
+    response = await harness.request(`/api/reports/latest?repo=${encodeURIComponent(REPO)}&branch=main`);
+
+    expect(response.status).toBe(404);
+  });
 });

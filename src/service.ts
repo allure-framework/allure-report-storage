@@ -33,6 +33,7 @@ import {
   createReportId,
   mapProject,
   mapReport,
+  renderMessagePage,
   renderReportsTreePage,
 } from "./utils/reports.js";
 import { cleanupReportRetentionScope } from "./utils/retention.js";
@@ -680,10 +681,7 @@ export const createHttpApp = <Bindings extends object = Record<string, never>>(
     const repo = normalizeStringParam(c.req.query("repo"));
 
     if (!repo) {
-      return c.html(
-        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>repo is required</title></head><body style='background:#f1f5f7ff;font-family:"JetBrainsMonoVF", ui-monospace, monospace;color:#010a18d4;'>repo is required</body></html>`,
-        400,
-      );
+      return c.html(renderMessagePage({ message: "repo is required" }), 400);
     }
 
     const project = await c.get("repositories").projects.findByRepo(repo);
@@ -691,6 +689,41 @@ export const createHttpApp = <Bindings extends object = Record<string, never>>(
     const reports = await c.get("repositories").reports.listCompleted({ repo });
 
     return c.html(renderReportsTreePage({ mainBranch, repo, reports }), 200);
+  });
+
+  app.get("/reports/latest", async (c) => {
+    const repo = normalizeStringParam(c.req.query("repo"));
+
+    if (!repo) {
+      return c.html(renderMessagePage({ message: "repo is required" }), 400);
+    }
+
+    const rawPath = normalizeStringParam(c.req.query("path"));
+    const path = rawPath === null ? null : normalizeUploadPath(rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath);
+
+    if (rawPath !== null && path === null) {
+      return c.html(renderMessagePage({ message: "path is invalid" }), 400);
+    }
+
+    const branch =
+      normalizeStringParam(c.req.query("branch")) ??
+      (await c.get("repositories").projects.findByRepo(repo))?.mainBranch ??
+      c.get("mainBranch");
+    const report = await c.get("repositories").reports.findLatestByRepoAndBranch(repo, branch);
+
+    c.header("Cache-Control", "no-store");
+
+    if (!report) {
+      return c.html(
+        renderMessagePage({
+          message: `No completed reports for branch "${branch}" of "${repo}".`,
+          link: { href: `/reports/tree?repo=${encodeURIComponent(repo)}`, label: "See all reports" },
+        }),
+        404,
+      );
+    }
+
+    return c.redirect(path ? buildReportFileUrl(report.id, ...path.split("/")) : buildReportUrl(report.id));
   });
 
   app.all("/api/*", (c) => {
