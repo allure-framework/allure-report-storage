@@ -133,7 +133,9 @@ The optional `branch` parameter defaults to the [main branch](#main-branch-selec
 
 Values with special characters, such as `#`, `&` or `+`, must be URL-encoded.
 
-Browsers keep the URL fragment across the redirect, so the link can point to a section of the report.
+The optional `path` parameter points to a file or a directory inside the report: `path=awesome` opens the report of the `awesome` plugin, and `path=awesome/summary.json` returns its summary. The path cannot lead outside the report.
+
+Browsers keep the URL fragment across the redirect, so the link can point to a section of the report. For example, `/reports/latest?repo=repo_name&path=awesome#charts` opens the charts of that report.
 
 ### Report retention
 

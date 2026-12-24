@@ -698,6 +698,13 @@ export const createHttpApp = <Bindings extends object = Record<string, never>>(
       return c.html(renderMessagePage({ message: "repo is required" }), 400);
     }
 
+    const rawPath = normalizeStringParam(c.req.query("path"));
+    const path = rawPath === null ? null : normalizeUploadPath(rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath);
+
+    if (rawPath !== null && path === null) {
+      return c.html(renderMessagePage({ message: "path is invalid" }), 400);
+    }
+
     const branch =
       normalizeStringParam(c.req.query("branch")) ??
       (await c.get("repositories").projects.findByRepo(repo))?.mainBranch ??
@@ -716,7 +723,7 @@ export const createHttpApp = <Bindings extends object = Record<string, never>>(
       );
     }
 
-    return c.redirect(buildReportUrl(report.id));
+    return c.redirect(path ? buildReportFileUrl(report.id, ...path.split("/")) : buildReportUrl(report.id));
   });
 
   app.all("/api/*", (c) => {

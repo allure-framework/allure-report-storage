@@ -1990,6 +1990,56 @@ describe("reports API", () => {
     });
   });
 
+  it("appends path to the latest report URL", async () => {
+    await withApp(async ({ app }) => {
+      await publishHistoryPoint(app, "latest-main-1", "main", "main-1");
+
+      const cases: Array<[string, string]> = [
+        ["awesome", "/latest-main-1/awesome"],
+        ["awesome/", "/latest-main-1/awesome"],
+        ["awesome/summary.json", "/latest-main-1/awesome/summary.json"],
+        ["my plugin/index.html", "/latest-main-1/my%20plugin/index.html"],
+        ["", "/latest-main-1"],
+      ];
+
+      for (const [path, location] of cases) {
+        const response = await app.request(
+          `/reports/latest?repo=${encodeURIComponent(REPO)}&path=${encodeURIComponent(path)}`,
+        );
+
+        expect(response.status).toBe(302);
+        expect(response.headers.get("location")).toBe(location);
+      }
+    });
+  });
+
+  it("rejects an invalid path for the latest report URL", async () => {
+    await withApp(async ({ app }) => {
+      await publishHistoryPoint(app, "latest-main-1", "main", "main-1");
+
+      const paths = [
+        "../other",
+        "awesome/../../other",
+        "/awesome",
+        "awesome//index.html",
+        "awesome\\index.html",
+        "//example.com",
+        "https://example.com",
+        "/",
+      ];
+
+      for (const path of paths) {
+        const response = await app.request(
+          `/reports/latest?repo=${encodeURIComponent(REPO)}&path=${encodeURIComponent(path)}`,
+        );
+
+        expect(response.status).toBe(400);
+        expect(response.headers.get("location")).toBeNull();
+        expect(await response.text()).toContain("path is invalid");
+      }
+    });
+  });
+
   it("encodes plugin entrypoint redirects", async () => {
     await withApp(async ({ app }) => {
       const dangerousPlugin = 'x"><img src=x onerror=alert(1)>';
