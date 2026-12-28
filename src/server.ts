@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import { S3Client } from "@aws-sdk/client-s3";
+import { BlobServiceClient, ContainerClient } from "@azure/storage-blob";
 import { schedule, type ScheduledTask } from "node-cron";
 
 import { buildApp } from "./app.js";
@@ -8,6 +9,7 @@ import type { StaticFileStore } from "./model.js";
 import { SqliteAccessTokenRepository } from "./repositories/sqlite/accessTokens.js";
 import { SqliteProjectRepository } from "./repositories/sqlite/projects.js";
 import { SqliteReportRepository } from "./repositories/sqlite/reports.js";
+import { AzureStore } from "./storage/azure.js";
 import { FsStore } from "./storage/fs.js";
 import { S3Store } from "./storage/s3.js";
 import { withSqliteReportFiles } from "./storage/sqliteFiles.js";
@@ -103,6 +105,13 @@ const resolveForcePathStyle = (endpoint: string | undefined): boolean => {
   return parseBooleanEnv("S3_FORCE_PATH_STYLE", endpoint !== undefined);
 };
 
+const toContainerUrl = (accountUrl: string, containerName: string): string => {
+  const url = new URL(accountUrl);
+  url.pathname = `${url.pathname.replace(/\/+$/, "")}/${encodeURIComponent(containerName)}`;
+
+  return url.toString();
+};
+
 const createFileStore = (): StaticFileStore => {
   if (storageBackend === "fs") {
     return new FsStore(path.join(dataDir, "files"));
@@ -141,6 +150,29 @@ const createFileStore = (): StaticFileStore => {
       }),
       prefix: optionalEnv("S3_PREFIX"),
       reportsPrefix: optionalEnv("S3_REPORTS_PREFIX"),
+    });
+  }
+
+  if (storageBackend === "azure") {
+    const containerName = requiredEnv("AZURE_CONTAINER");
+    const connectionString = optionalEnv("AZURE_STORAGE_CONNECTION_STRING");
+    const accountUrl = optionalEnv("AZURE_STORAGE_ACCOUNT_URL");
+
+    if ((connectionString && accountUrl) || (!connectionString && !accountUrl)) {
+      throw new Error(
+        "Exactly one of AZURE_STORAGE_CONNECTION_STRING or AZURE_STORAGE_ACCOUNT_URL is required when STORAGE_BACKEND=azure",
+      );
+    }
+
+    const client = connectionString
+      ? BlobServiceClient.fromConnectionString(connectionString).getContainerClient(containerName)
+      : new ContainerClient(toContainerUrl(accountUrl as string, containerName));
+
+    return new AzureStore({
+      assetsPrefix: optionalEnv("AZURE_ASSETS_PREFIX"),
+      client,
+      prefix: optionalEnv("AZURE_PREFIX"),
+      reportsPrefix: optionalEnv("AZURE_REPORTS_PREFIX"),
     });
   }
 
